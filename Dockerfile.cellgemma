@@ -1,0 +1,32 @@
+# PROJECT C.U.R.E. — Production Cloud GPU Dockerfile for CellGemma (google/cellgemma-e4b)
+# Targets GCP Cloud Run GPU (NVIDIA L4), RunPod, or any NVIDIA CUDA 12.4 container host.
+FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    HF_HOME=/var/cache/huggingface \
+    CELLGEMMA_MODEL_ID=google/cellgemma-e4b \
+    CELLGEMMA_PROMPT_MODE=cell_sentence \
+    CELLGEMMA_CACHE_SIZE=1024 \
+    PORT=8000
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 python3-pip python3-venv ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY scripts/cellgemma-requirements.txt /app/scripts/cellgemma-requirements.txt
+RUN pip3 install --upgrade pip && \
+    pip3 install --index-url https://download.pytorch.org/whl/cu124 torch && \
+    pip3 install -r /app/scripts/cellgemma-requirements.txt
+
+COPY scripts/cellgemma_server.py /app/scripts/cellgemma_server.py
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=3 \
+  CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health').read()"
+
+CMD ["sh", "-c", "uvicorn scripts.cellgemma_server:app --host 0.0.0.0 --port ${PORT:-8000}"]

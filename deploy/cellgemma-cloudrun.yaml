@@ -1,0 +1,57 @@
+# PROJECT C.U.R.E. — Google Cloud Run GPU (NVIDIA L4) Service Manifest for CellGemma
+# Build & push image:
+#   gcloud builds submit --config /dev/stdin . <<EOF
+#   steps:
+#   - name: 'gcr.io/cloud-builders/docker'
+#     args: ['build', '-f', 'Dockerfile.cellgemma', '-t', 'gcr.io/PROJECT_ID/cure-cellgemma:latest', '.']
+#   images: ['gcr.io/PROJECT_ID/cure-cellgemma:latest']
+#   EOF
+# Deploy:
+#   gcloud run services replace deploy/cellgemma-cloudrun.yaml --region us-central1
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: project-cure-cellgemma
+  annotations:
+    run.googleapis.com/launch-stage: GA
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "0"
+        autoscaling.knative.dev/maxScale: "4"
+        run.googleapis.com/gpu-zonal-redundancy-disabled: "true"
+        run.googleapis.com/startup-cpu-boost: "true"
+    spec:
+      containerConcurrency: 8
+      timeoutSeconds: 120
+      containers:
+        - image: gcr.io/PROJECT_ID/cure-cellgemma:latest
+          ports:
+            - containerPort: 8000
+          env:
+            - name: CELLGEMMA_MODEL_ID
+              value: google/cellgemma-e4b
+            - name: CELLGEMMA_PROMPT_MODE
+              value: cell_sentence
+            - name: CELLGEMMA_CACHE_SIZE
+              value: "1024"
+            - name: HF_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: huggingface-token
+                  key: latest
+          resources:
+            limits:
+              cpu: "4"
+              memory: 16Gi
+              nvidia.com/gpu: "1"
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            failureThreshold: 30
+      nodeSelector:
+        run.googleapis.com/accelerator: nvidia-l4

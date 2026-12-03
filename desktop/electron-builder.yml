@@ -1,0 +1,95 @@
+appId: com.iraicorp.projectcure
+productName: PROJECT C.U.R.E
+copyright: Copyright © 2026 I.R.A.I. Corp (Isaac Rishi)
+directories:
+  output: release
+files:
+  - desktop/main.cjs
+  - desktop/preload.cjs
+  - desktop/icons/**/*
+  - package.json
+  - dist-server/**/*
+  - node_modules/better-sqlite3/**/*
+  - node_modules/bindings/**/*
+  - node_modules/file-uri-to-path/**/*
+  - node_modules/electron-updater/**/*
+asar: true
+asarUnpack:
+  - "**/*.node"
+  - "dist-server/**"
+  - "desktop/icons/**"
+  - "node_modules/better-sqlite3/**"
+  - "node_modules/bindings/**"
+  - "node_modules/file-uri-to-path/**"
+extraResources:
+  - from: dist
+    to: dist
+  - from: dist-server
+    to: dist-server
+  - from: desktop/icons
+    to: icons
+
+# Auto-update feed via GitHub Releases (generates latest.yml, latest-mac.yml, latest-linux.yml + .blockmap)
+publish:
+  - provider: github
+    releaseType: release
+
+# Windows standalone installers (.exe Setup + zero-install Portable .exe)
+win:
+  icon: desktop/icons/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  artifactName: PROJECT-CURE-Windows-${arch}-Setup-${version}.exe
+  installerIcon: desktop/icons/icon.ico
+  uninstallerIcon: desktop/icons/icon.ico
+  installerHeaderIcon: desktop/icons/icon.ico
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: PROJECT C.U.R.E.
+portable:
+  artifactName: PROJECT-CURE-Windows-${arch}-Portable-${version}.exe
+
+# macOS standalone installers (.dmg for Apple Silicon arm64 & Intel x64)
+mac:
+  icon: desktop/icons/icon.icns
+  category: public.app-category.medical
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: desktop/entitlements.mac.plist
+  entitlementsInherit: desktop/entitlements.mac.plist
+dmg:
+  artifactName: PROJECT-CURE-macOS-${arch}-${version}.dmg
+  icon: desktop/icons/icon.icns
+  title: PROJECT C.U.R.E.
+  contents:
+    - x: 140
+      y: 220
+    - x: 420
+      y: 220
+      type: link
+      path: /Applications
+afterSign: scripts/notarize.cjs
+
+# Linux standalone package (.AppImage)
+linux:
+  icon: desktop/icons/icon.png
+  category: Science
+  target:
+    - target: AppImage
+      arch:
+        - x64
+  artifactName: PROJECT-CURE-Linux-${arch}-${version}.AppImage

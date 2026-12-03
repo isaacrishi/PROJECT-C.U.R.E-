@@ -1,0 +1,108 @@
+name: Build Standalone Installers (.exe & .dmg)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-desktop:
+    name: Build ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows (.exe Setup + Portable)
+            os: windows-latest
+            cmd: npm run desktop:dist:win
+            artifact_name: project-cure-windows-exe
+            artifact_glob: |
+              release/*.exe
+              release/*.exe.blockmap
+              release/latest.yml
+          - label: macOS Apple Silicon (.dmg arm64)
+            os: macos-14
+            cmd: node scripts/build-desktop.mjs --mac --arm64
+            artifact_name: project-cure-macos-arm64-dmg
+            artifact_glob: |
+              release/*.dmg
+              release/*.dmg.blockmap
+              release/latest-mac.yml
+          - label: macOS Intel (.dmg x64)
+            os: macos-13
+            cmd: node scripts/build-desktop.mjs --mac --x64
+            artifact_name: project-cure-macos-x64-dmg
+            artifact_glob: |
+              release/*.dmg
+              release/*.dmg.blockmap
+              release/latest-mac.yml
+          - label: Linux (.AppImage x64)
+            os: ubuntu-latest
+            cmd: npm run desktop:dist:linux
+            artifact_name: project-cure-linux-appimage
+            artifact_glob: |
+              release/*.AppImage
+              release/latest-linux.yml
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run automated test suite
+        run: npm test
+
+      - name: Build standalone installer
+        run: ${{ matrix.cmd }}
+        env:
+          # Hosted Cloud GPU CellGemma HTTPS URL baked into installers for zero-setup end users
+          VITE_CELLGEMMA_CLOUD_URL: ${{ vars.VITE_CELLGEMMA_CLOUD_URL || secrets.VITE_CELLGEMMA_CLOUD_URL }}
+          # Windows Authenticode code signing (base64 PFX + password)
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          # macOS Developer ID Application certificate (base64 P12 + password) & Apple Notarization
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK || secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD || secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Enables electron-updater metadata generation (latest*.yml & .blockmap)
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload installer & auto-updater artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.artifact_glob }}
+          if-no-files-found: warn
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-desktop
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform installers and update manifests
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Attach .exe, .dmg, .AppImage & auto-updater manifests to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-artifacts/*
+          generate_release_notes: true
