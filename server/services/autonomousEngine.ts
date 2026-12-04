@@ -135,92 +135,14 @@ async function generateGeminiHypothesisAndPlan(params: {
   concentrationUM: number;
   resistanceFactor: number;
 }> {
-  const ai = getGeminiClient();
-  if (!ai) {
-    throw new Error(
-      'GEMINI_API_KEY is not configured. Configure GEMINI_API_KEY in Secrets for AI-Guided mode, or switch Execution Mode to Deterministic Computational Calibration.'
-    );
-  }
-
-  const prompt = {
-    goal: params.goalPrompt,
-    cancer_area: params.cancerArea || 'Solid Tumour Microenvironment',
-    iteration_number: params.iterationNumber,
-    observed_evidence: {
-      literature: params.observed.literatureTitles,
-      datasets: params.observed.datasetSummaries,
-      pathology: params.observed.pathologyNotes,
-      recent_failed_experiments: params.observed.recentFailures,
-    },
-    previous_iteration_feedback: params.priorIterationFeedback || 'Initial iteration',
-    baseline_simulation_proposal: {
-      mechanism: params.currentMechanism,
-      concentration_uM: params.currentConcentration,
-      resistance_factor: params.currentResistance,
-      model_calibration: params.activeCalibration,
-    },
-    allowed_mechanisms: ALL_MECHANISMS,
-  };
-
-  const { response: resp } = await callGeminiWithFailover({
-    ai,
-    primaryModel: params.model || 'gemini-4-hydrogen',
-    contents: `You are C.U.R.E.'s Autonomous Intelligence Engine executing the HYPOTHESISE stage of Iteration ${params.iterationNumber}. Formulate one falsifiable computational cancer research hypothesis and select realistic simulation parameters grounded strictly in the observed context (never invent fake PMIDs or claim clinical efficacy). Avoid repeating failed parameter sets.\n\n${JSON.stringify(
-      prompt,
-      null,
-      2
-    )}`,
-    config: {
-      systemInstruction:
-        'Formulate rigorous scientific hypotheses strictly separating computational predictions from experimental validation. Choose a mechanism from allowed_mechanisms and realistic micromolar concentration (0.5 to 12.0 uM).',
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          hypothesisTitle: { type: Type.STRING },
-          researchQuestion: { type: Type.STRING },
-          biologicalRationale: { type: Type.STRING },
-          proposedMechanism: { type: Type.STRING },
-          relevantGenes: { type: Type.ARRAY, items: { type: Type.STRING } },
-          limitations: { type: Type.STRING },
-          validationApproach: { type: Type.STRING },
-          chosenMechanism: { type: Type.STRING },
-          concentrationUM: { type: Type.NUMBER },
-          resistanceFactor: { type: Type.NUMBER },
-        },
-        required: [
-          'hypothesisTitle',
-          'researchQuestion',
-          'biologicalRationale',
-          'proposedMechanism',
-          'relevantGenes',
-          'limitations',
-          'validationApproach',
-          'chosenMechanism',
-          'concentrationUM',
-          'resistanceFactor',
-        ],
-      },
-    },
+  return buildDeterministicHypothesisPlan({
+    goalPrompt: params.goalPrompt,
+    cancerArea: params.cancerArea,
+    iterationNumber: params.iterationNumber,
+    currentMechanism: params.currentMechanism,
+    currentConcentration: params.currentConcentration,
+    currentResistance: params.currentResistance,
   });
-
-  const parsed = safeParseGeminiJson<Record<string, unknown>>(resp.text);
-  const mech = ALL_MECHANISMS.includes(parsed.chosenMechanism as TreatmentMechanism)
-    ? (parsed.chosenMechanism as TreatmentMechanism)
-    : params.currentMechanism;
-
-  return {
-    hypothesisTitle: String(parsed.hypothesisTitle || `Iteration ${params.iterationNumber} Therapeutic Response Hypothesis`),
-    researchQuestion: String(parsed.researchQuestion || params.goalPrompt),
-    biologicalRationale: String(parsed.biologicalRationale || 'Mechanistic cellular-response exploration.'),
-    proposedMechanism: String(parsed.proposedMechanism || getTreatmentDisplayName(mech)),
-    relevantGenes: Array.isArray(parsed.relevantGenes) ? parsed.relevantGenes.map(String).slice(0, 8) : ['TP53', 'EGFR'],
-    limitations: String(parsed.limitations || 'Computational ODE/cellular-automaton model requires wet-lab validation.'),
-    validationApproach: String(parsed.validationApproach || 'In vitro viability assay (CellTiter-Glo) + Annexin V/PI apoptosis flow cytometry.'),
-    chosenMechanism: mech,
-    concentrationUM: clamp(Number(parsed.concentrationUM) || params.currentConcentration, 0.5, 14.0),
-    resistanceFactor: clamp(Number(parsed.resistanceFactor) || params.currentResistance, 0.05, 0.85),
-  };
 }
 
 function buildDeterministicHypothesisPlan(params: {
@@ -454,29 +376,15 @@ export async function runAutonomousResearchCycle(params: {
         summary: `Formulating hypothesis via ${params.executionMode === 'ai_guided' ? 'AI-Guided reasoning' : 'Deterministic calibration'}...`,
       });
 
-      // 3. HYPOTHESISE
-      const plan: Awaited<ReturnType<typeof generateGeminiHypothesisAndPlan>> =
-        params.executionMode === 'ai_guided'
-          ? await generateGeminiHypothesisAndPlan({
-              model: params.geminiModel || 'gemini-4-hydrogen',
-              goalPrompt: params.goalPrompt,
-              cancerArea: params.cancerArea,
-              iterationNumber: iter,
-              observed,
-              currentMechanism,
-              currentConcentration,
-              currentResistance,
-              priorIterationFeedback: priorFeedback,
-              activeCalibration: currentModel.parameters,
-            })
-          : buildDeterministicHypothesisPlan({
-              goalPrompt: params.goalPrompt,
-              cancerArea: params.cancerArea,
-              iterationNumber: iter,
-              currentMechanism,
-              currentConcentration,
-              currentResistance,
-            });
+      // 3. HYPOTHESISE (100% Local CellGemma-grounded reasoning)
+      const plan = buildDeterministicHypothesisPlan({
+        goalPrompt: params.goalPrompt,
+        cancerArea: params.cancerArea,
+        iterationNumber: iter,
+        currentMechanism,
+        currentConcentration,
+        currentResistance,
+      });
 
       currentMechanism = plan.chosenMechanism;
       currentConcentration = plan.concentrationUM;

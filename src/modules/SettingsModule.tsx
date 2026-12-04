@@ -54,8 +54,7 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
   onCheckForUpdates,
   onOpenDesktopWizard,
 }) => {
-  const [model, setModel] = useState('gemini-4-hydrogen');
-  const [aiProvider, setAiProvider] = useState<'gemini' | 'ollama_local' | 'openai_compatible'>('gemini');
+  const [aiProvider, setAiProvider] = useState<'ollama_local' | 'openai_compatible'>('ollama_local');
   const [ollamaUrl, setOllamaUrl] = useState('http://127.0.0.1:11434');
   const [ollamaModel, setOllamaModel] = useState('llama3.1:8b');
   const [dailyTokenLimit, setDailyTokenLimit] = useState('250000');
@@ -132,9 +131,8 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
     try {
       const res = await apiFetch<{ settings: Array<{ key: string; value: string }>; auditLogs: AuditRow[] }>('/api/settings');
       for (const s of res.settings) {
-        if (s.key === 'gemini_model') setModel(s.value);
-        if (s.key === 'ai_provider' && ['gemini', 'ollama_local', 'openai_compatible'].includes(s.value)) {
-          setAiProvider(s.value as typeof aiProvider);
+        if (s.key === 'ai_provider') {
+          setAiProvider(s.value === 'openai_compatible' ? 'openai_compatible' : 'ollama_local');
         }
         if (s.key === 'ai_local_base_url') setOllamaUrl(s.value);
         if (s.key === 'ai_local_model') setOllamaModel(s.value);
@@ -164,7 +162,6 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
       await apiFetch('/api/settings', {
         method: 'PUT',
         body: JSON.stringify({
-          gemini_model: model,
           ai_provider: aiProvider,
           ai_local_base_url: ollamaUrl,
           ai_local_model: ollamaModel,
@@ -359,8 +356,8 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
             <div className="font-mono text-[10.5px] text-slate-400 space-y-0.5">
               <div>
                 Local Config (<span className="text-slate-200">cure.env</span>):{' '}
-                <span className={desktopInfo?.geminiConfigured ? 'text-emerald-300' : 'text-amber-300'}>
-                  {desktopInfo?.geminiConfigured ? 'AI Environment Configured' : 'Using Default / Optional AI Key Not Set'}
+                <span className="text-emerald-300">
+                  Local Environment Ready
                 </span>
               </div>
               {desktopInfo?.userEnvPath && (
@@ -395,12 +392,12 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
       </div>
 
       {cellGemmaConfig && onOpenCellGemmaSettings && (
-        <div className="p-4 border border-cyan-900/60 bg-[#0D131F] rounded-md space-y-2.5 text-xs">
+        <div className="p-4 border border-emerald-800/70 bg-[#0D131F] rounded-md space-y-2.5 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-1">
               <div className="flex items-center gap-2 font-semibold text-slate-100">
                 <Cpu className="w-4 h-4 text-emerald-400" />
-                <span>CellGemma Biological Prediction Engine (google/cellgemma-e4b)</span>
+                <span>Primary Foundation Engine · CellGemma (google/cellgemma-e4b)</span>
                 <span
                   className={`px-2 py-0.5 rounded border font-mono text-[10px] ${
                     cellGemmaStatus === 'local_connected' && !cellGemmaConfig.previewMode
@@ -410,12 +407,12 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
                 >
                   {cellGemmaStatus === 'local_connected' && !cellGemmaConfig.previewMode
                     ? 'CellGemma: Local Connected'
-                    : 'CellGemma: Preview Mode'}
+                    : 'CellGemma: Local Endpoint Offline'}
                 </span>
               </div>
               <div className="font-mono text-[11px] text-slate-400">
-                Endpoint: <span className="text-cyan-300">{cellGemmaConfig.endpointUrl}</span> · Preview Mode:{' '}
-                <span className="text-slate-200">{cellGemmaConfig.previewMode ? 'ON' : 'Auto-Fallback'}</span>
+                Local Endpoint: <span className="text-cyan-300">{cellGemmaConfig.endpointUrl}</span> · Execution:{' '}
+                <span className="text-emerald-300">Local-First Authoritative (100% On-Device)</span>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -426,7 +423,7 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-2 border border-emerald-800/80 hover:border-emerald-400 bg-emerald-950/35 text-emerald-200 rounded font-medium disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${testingCellGemma ? 'animate-spin' : ''}`} />
-                {testingCellGemma ? 'Testing...' : 'Test Cloud / Local'}
+                {testingCellGemma ? 'Testing...' : 'Test Local CellGemma'}
               </button>
               <button
                 type="button"
@@ -448,23 +445,16 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <form onSubmit={handleSave} className="border border-slate-800/90 bg-[#0D131F] rounded-md p-5 space-y-4 text-xs">
           <h2 className="font-semibold text-slate-200 uppercase tracking-wider border-b border-slate-800 pb-2">
-            AI Engine & Data Retention Configuration
+            AI Governance &amp; Data Retention Configuration
           </h2>
 
-          <div>
-            <label className="block text-[11px] text-slate-400 mb-1">Gemini Model Selection (Server-Side)</label>
-            <select
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-              className="w-full px-3 py-2 bg-[#070B12] border border-slate-800 rounded text-slate-100"
-            >
-              <option value="gemini-4-hydrogen">gemini-4-hydrogen (Default Balanced Research Model)</option>
-              <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Low-Latency Summarisation)</option>
-              <option value="gemini-4-argon">gemini-4-argon (Complex STEM Reasoning — Requires Paid Key)</option>
-              <option value="gemini-4-carbon">gemini-4-carbon (Deep Scientific Synthesis — Requires Paid Key)</option>
-            </select>
-            <p className="text-[11px] text-slate-500 mt-1">
-              API keys are managed strictly on the server via Secrets / environment variables and are never exposed in browser code.
+          <div className="p-3 rounded border border-emerald-900/60 bg-emerald-950/20 space-y-1">
+            <div className="font-mono text-[10.5px] uppercase tracking-wider text-emerald-300 font-semibold">
+              Authoritative Cellular &amp; Pathology Core: Local CellGemma (google/cellgemma-e4b)
+            </div>
+            <p className="text-[11px] text-slate-300 leading-relaxed">
+              All cellular interpretation, morphology analysis, classification, pattern recognition, biological reasoning, and
+              pathology reports execute locally through CellGemma and the Pathology Reasoning Engine with 100% on-device execution.
             </p>
           </div>
 
@@ -512,21 +502,22 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-800/80">
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Active AI Provider Architecture</label>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                Optional Secondary Text Assistant (Supporting Only)
+              </label>
               <select
                 value={aiProvider}
                 onChange={(e) => setAiProvider(e.target.value as typeof aiProvider)}
                 className="w-full px-3 py-2 bg-[#070B12] border border-slate-800 rounded text-slate-100"
               >
-                <option value="gemini">Google Gemini Cloud API</option>
-                <option value="ollama_local">Local Ollama (Apple Silicon / Offline)</option>
-                <option value="openai_compatible">OpenAI-Compatible Research Gateway</option>
+                <option value="ollama_local">Local Ollama (Offline / On-Device — Recommended)</option>
+                <option value="openai_compatible">Optional OpenAI-Compatible Text Gateway</option>
               </select>
             </div>
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Daily AI Token Budget Cap</label>
+              <label className="block text-[11px] text-slate-400 mb-1">Secondary Assistant Daily Token Cap</label>
               <input
                 type="number"
                 min={1000}
@@ -549,7 +540,7 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Local Model Tag</label>
+                <label className="block text-[11px] text-slate-400 mb-1">Local Supporting Model Tag</label>
                 <input
                   value={ollamaModel}
                   onChange={(e) => setOllamaModel(e.target.value)}
@@ -566,7 +557,7 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
               onChange={(e) => setPhiRedactionEnabled(e.target.checked)}
               className="accent-cyan-500"
             />
-            Enforce automatic HIPAA Safe-Harbor PHI/PII redaction before any cloud AI egress
+            Enforce automatic HIPAA Safe-Harbor PHI/PII redaction before any external gateway egress
           </label>
 
           <label className="flex items-center gap-2 text-slate-300 cursor-pointer">

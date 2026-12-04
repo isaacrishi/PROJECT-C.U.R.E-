@@ -36,8 +36,12 @@ interface DashboardData {
     knowledgeGapsCount: number;
   };
   systemStatus: {
-    geminiApi: string;
-    geminiModel: string;
+    cellGemmaStatus?: string;
+    cellGemmaModel?: string;
+    cellGemmaDevice?: string;
+    cellGemmaEndpoint?: string;
+    geminiApi?: string;
+    geminiModel?: string;
     database: string;
     fileStorage: string;
     runningJobs: number;
@@ -225,7 +229,7 @@ export const CommandCentre: React.FC<CommandCentreProps> = ({ user, onNavigate, 
             <div className="space-y-2">
               <div className="text-xs font-mono text-cyan-400">03. Launch 10-Step AI Investigation</div>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Run Gemini-assisted multi-step synthesis grounded in retrieved citations, then evaluate candidate hypotheses.
+                Run CellGemma-powered multi-step synthesis grounded in retrieved citations, then evaluate candidate hypotheses.
               </p>
               <button
                 onClick={() => onNavigate('ai_research_engine')}
@@ -339,14 +343,20 @@ export const CommandCentre: React.FC<CommandCentreProps> = ({ user, onNavigate, 
             </div>
             <div className="space-y-2 text-xs font-mono">
               <div className="flex justify-between">
-                <span className="text-slate-400">Gemini API</span>
-                <span className={data?.systemStatus.geminiApi === 'configured' ? 'text-emerald-400' : 'text-amber-400'}>
-                  {data?.systemStatus.geminiApi === 'configured' ? '● Configured' : '▲ Key Missing'}
+                <span className="text-slate-400">CellGemma Core</span>
+                <span
+                  className={
+                    data?.systemStatus.cellGemmaStatus === 'connected' ? 'text-emerald-400' : 'text-amber-400'
+                  }
+                >
+                  {data?.systemStatus.cellGemmaStatus === 'connected'
+                    ? `● Connected (${data?.systemStatus.cellGemmaDevice || 'local'})`
+                    : '▲ Local Standby'}
                 </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-400">Active Model</span>
-                <span className="text-slate-200">{data?.systemStatus.geminiModel ?? 'gemini-4-hydrogen'}</span>
+                <span className="text-slate-200">{data?.systemStatus.cellGemmaModel ?? 'google/cellgemma-e4b'}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-400">Database</span>

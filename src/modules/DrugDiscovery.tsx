@@ -9,6 +9,7 @@ import {
   type CellGemmaRunResult,
 } from '../services/cellGemmaService';
 import type { User } from '../types';
+import { ProteinDockingLab } from '../components/ProteinDockingLab';
 
 interface Props {
   user: User | null;
@@ -618,6 +619,19 @@ export const DrugDiscovery: React.FC<Props> = ({ user, activeProjectId, cellGemm
           </div>
         )}
       </div>
+
+      {/* 3D Protein Structure (RCSB PDB / AlphaFold DB) & Local AutoDock Vina Docking Lab */}
+      <ProteinDockingLab
+        user={user}
+        activeProjectId={activeProjectId}
+        activeLigandName={name}
+        activeLigandSmiles={smiles}
+        onSelectReferenceCompound={(refName, refSmiles) => {
+          setName(refName);
+          setSmiles(refSmiles);
+        }}
+        onOpenAuth={onOpenAuth}
+      />
     </div>
   );
 };

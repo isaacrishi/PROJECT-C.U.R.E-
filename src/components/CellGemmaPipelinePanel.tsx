@@ -100,14 +100,14 @@ export const CellGemmaPipelinePanel: React.FC<CellGemmaPipelinePanelProps> = ({
 
   return (
     <section className="space-y-4">
-      {/* Stage 2B: Gemini Plain-English Biological Interpreter */}
+      {/* Stage 2B: CellGemma Plain-English Biological Interpreter */}
       <div className="border border-cyan-900/60 bg-[#0D131F] rounded-md p-4 space-y-3 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
           <div className="flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-cyan-400 shrink-0" />
             <div>
               <h2 className="text-xs font-semibold tracking-wider text-slate-100 uppercase">
-                Gemini Plain-English Biological Interpretation
+                CellGemma Plain-English Biological Interpretation
               </h2>
               <p className="text-[10.5px] font-mono text-slate-400">
                 Stage 2 Interpreter · Strictly translating CellGemma ({runResult.model_version}) shifts for{' '}
@@ -138,8 +138,8 @@ export const CellGemmaPipelinePanel: React.FC<CellGemmaPipelinePanelProps> = ({
           <div className="p-3 bg-[#070B12] border border-cyan-900/50 rounded flex items-center gap-2.5 font-mono text-[11px] text-cyan-300">
             <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
             <span>
-              Passing {runResult.raw_ranked_shifts.length} exact CellGemma gene shifts to Gemini for plain-English
-              pathway &amp; immunotherapy vulnerability narration...
+              Translating {runResult.raw_ranked_shifts.length} exact CellGemma gene shifts through the Pathology
+              Reasoning Engine for plain-English pathway &amp; immunotherapy vulnerability narration...
             </span>
           </div>
         )}
@@ -149,7 +149,7 @@ export const CellGemmaPipelinePanel: React.FC<CellGemmaPipelinePanelProps> = ({
             <div className="flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <div>
-                <div className="font-semibold">Gemini Interpreter Unavailable</div>
+                <div className="font-semibold">Biological Interpreter Unavailable</div>
                 <div className="text-[11px] text-rose-200/90 mt-0.5">{interpretationError}</div>
               </div>
             </div>

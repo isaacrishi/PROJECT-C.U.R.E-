@@ -8,7 +8,9 @@ import {
   probeAiProvider,
   type AiProviderId,
 } from '../intelligence/aiOrchestrator.js';
-import { interpretCellGemmaPrediction } from '../services/gemini.js';
+import { getGeminiClient, interpretCellGemmaPrediction } from '../services/gemini.js';
+import { interpretCellGemmaWithLocalPathologyEngine } from '../intelligence/pathologyReasoningEngine.js';
+import { resolveLocalCellGemmaEndpoints } from '../intelligence/cellGemmaCore.js';
 import { scanAndRedactPhi } from '../security/privacyGuard.js';
 import { createVerifiedDatabaseBackup } from '../database/adapter.js';
 
@@ -18,7 +20,16 @@ aiRouter.get('/ai/providers', optionalAuth, (_req, res) => {
   const active = getActiveAiConfiguration();
   const providers = listAvailableAiProviders();
   const usage = getDailyTokenUsage();
+  const cellGemmaEndpoints = resolveLocalCellGemmaEndpoints();
   res.json({
+    centralFoundationModel: {
+      id: 'cellgemma_local',
+      model: 'google/cellgemma-e4b',
+      role: 'authoritative_primary',
+      endpoint: cellGemmaEndpoints.origin,
+      localFirstEnforced: true,
+      geminiApiKeyRequired: false,
+    },
     activeProvider: active.provider,
     phiRedactionEnabled: active.phiRedactionEnabled,
     ollamaBaseUrl: active.ollamaBaseUrl,
@@ -79,6 +90,7 @@ aiRouter.post('/ai/interpret-cellgemma', optionalAuth, async (req, res) => {
     });
   }
 
+  const enhanceWithSecondaryLlm = body.enhanceWithSecondaryLlm === true;
   const activeConfig = getActiveAiConfiguration();
   let safeContext = doseOrContext;
   let phiRedactions = 0;
@@ -88,17 +100,31 @@ aiRouter.post('/ai/interpret-cellgemma', optionalAuth, async (req, res) => {
     phiRedactions = scan.totalFindings;
   }
 
+  // Local-First Default: Always interpret CellGemma outputs via C.U.R.E.'s local Pathology Reasoning Engine.
+  // Never require GEMINI_API_KEY and never trigger automatic cloud requests.
+  const canUseOptionalSecondaryLlm = enhanceWithSecondaryLlm && Boolean(getGeminiClient());
+
   try {
-    const result = await interpretCellGemmaPrediction({
-      model: activeConfig.geminiModel || 'gemini-4-hydrogen',
-      cell_line: cellLine,
-      perturbation_type: perturbationType || 'small_molecule',
-      perturbation_value: perturbationValue,
-      dose_or_context: safeContext,
-      model_version: modelVersion,
-      raw_ranked_shifts: rawRankedShifts,
-      decoded_expression: decodedExpression,
-    });
+    const result = canUseOptionalSecondaryLlm
+      ? await interpretCellGemmaPrediction({
+          model: activeConfig.geminiModel || 'gemini-4-hydrogen',
+          cell_line: cellLine,
+          perturbation_type: perturbationType || 'small_molecule',
+          perturbation_value: perturbationValue,
+          dose_or_context: safeContext,
+          model_version: modelVersion,
+          raw_ranked_shifts: rawRankedShifts,
+          decoded_expression: decodedExpression,
+        })
+      : interpretCellGemmaWithLocalPathologyEngine({
+          cell_line: cellLine,
+          perturbation_type: perturbationType || 'small_molecule',
+          perturbation_value: perturbationValue,
+          dose_or_context: safeContext,
+          model_version: modelVersion,
+          raw_ranked_shifts: rawRankedShifts,
+          decoded_expression: decodedExpression,
+        });
 
     try {
       db.prepare(
@@ -108,7 +134,7 @@ aiRouter.post('/ai/interpret-cellgemma', optionalAuth, async (req, res) => {
       ).run(
         newId('aiu'),
         req.user?.id ?? null,
-        'gemini',
+        canUseOptionalSecondaryLlm ? 'gemini' : 'cellgemma_pathology_engine',
         result.modelUsed,
         'cellgemma_interpret',
         result.tokensUsed,
@@ -124,14 +150,17 @@ aiRouter.post('/ai/interpret-cellgemma', optionalAuth, async (req, res) => {
     if (req.user) {
       writeAuditLog({
         userId: req.user.id,
-        action: 'cellgemma.gemini_interpreted',
+        action: canUseOptionalSecondaryLlm
+          ? 'cellgemma.secondary_llm_interpreted'
+          : 'cellgemma.local_pathology_interpreted',
         entityType: 'cellgemma_prediction',
         entityId: `${perturbationType}:${perturbationValue}`.slice(0, 80),
         details: {
           cellLine,
           modelVersion,
           shiftsCount: rawRankedShifts.length,
-          geminiModel: result.modelUsed,
+          interpreter: result.modelUsed,
+          localOnly: !canUseOptionalSecondaryLlm,
         },
         ipAddress: req.ip,
       });
@@ -139,8 +168,23 @@ aiRouter.post('/ai/interpret-cellgemma', optionalAuth, async (req, res) => {
 
     return res.json(result);
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Gemini interpretation failed.';
-    return res.status(502).json({ error: message });
+    // If explicit secondary LLM formatting fails transiently, fall back cleanly to local Pathology Reasoning Engine
+    const localResult = interpretCellGemmaWithLocalPathologyEngine({
+      cell_line: cellLine,
+      perturbation_type: perturbationType || 'small_molecule',
+      perturbation_value: perturbationValue,
+      dose_or_context: safeContext,
+      model_version: modelVersion,
+      raw_ranked_shifts: rawRankedShifts,
+      decoded_expression: decodedExpression,
+    });
+    return res.json({
+      ...localResult,
+      failoverTriggered: true,
+      failoverNote: `Secondary prose formatter unavailable (${
+        err instanceof Error ? err.message : 'error'
+      }); completed locally via C.U.R.E. Pathology Reasoning Engine.`,
+    });
   }
 });
 

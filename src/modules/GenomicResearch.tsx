@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type { User } from '../types';
+import { VariantActionabilityPanel } from '../components/VariantActionabilityPanel';
 
 interface Props {
   user: User | null;
@@ -34,7 +35,7 @@ GGAATTCCGGAGATGTTTTGATAGCGACGGGAATTTTAACTTTCTCACCTTCTGGGATCCAGAGTCCCTTAAA
 HHHHHHHHHGGGGGGFFFFFFEEEEEDDDDDCCCCBBBBAAAA@@@@????>>>>====<<<<;;;;::::99`;
 
 export const GenomicResearch: React.FC<Props> = ({ user, activeProjectId, onOpenAuth }) => {
-  const [tab, setTab] = useState<'qc' | 'align' | 'databases'>('qc');
+  const [tab, setTab] = useState<'qc' | 'align' | 'variants' | 'databases'>('qc');
   const [seqName, setSeqName] = useState('TP53 Exon 5 Reference Fragment');
   const [seqFormat, setSeqFormat] = useState<'fasta' | 'fastq'>('fasta');
   const [seqText, setSeqText] = useState(SAMPLE_FASTA);
@@ -195,8 +196,8 @@ export const GenomicResearch: React.FC<Props> = ({ user, activeProjectId, onOpen
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          {(['qc', 'align', 'databases'] as const).map((t) => (
+        <div className="flex flex-wrap items-center gap-2">
+          {(['qc', 'align', 'variants', 'databases'] as const).map((t) => (
             <button
               key={t}
               onClick={() => setTab(t)}
@@ -206,7 +207,13 @@ export const GenomicResearch: React.FC<Props> = ({ user, activeProjectId, onOpen
                   : 'bg-[#0A0F18] border-slate-800 text-slate-400 hover:text-slate-200'
               }`}
             >
-              {t === 'qc' ? 'FASTA / FASTQ QC' : t === 'align' ? 'PAIRWISE ALIGNER' : 'ENSEMBL / UNIPROT / NCBI'}
+              {t === 'qc'
+                ? 'FASTA / FASTQ QC'
+                : t === 'align'
+                  ? 'PAIRWISE ALIGNER'
+                  : t === 'variants'
+                    ? 'VCF ACTIONABILITY & TRIALS'
+                    : 'ENSEMBL / UNIPROT / NCBI'}
             </button>
           ))}
         </div>
@@ -537,6 +544,14 @@ export const GenomicResearch: React.FC<Props> = ({ user, activeProjectId, onOpen
             </div>
           )}
         </div>
+      )}
+
+      {tab === 'variants' && (
+        <VariantActionabilityPanel
+          user={user}
+          activeProjectId={activeProjectId}
+          onOpenAuth={onOpenAuth}
+        />
       )}
 
       {tab === 'databases' && (

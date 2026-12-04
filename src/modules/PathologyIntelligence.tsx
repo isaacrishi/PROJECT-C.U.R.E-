@@ -3,15 +3,17 @@ import {
   Activity,
   Columns,
   Cpu,
-  Maximize2,
-  MousePointerSquareDashed,
-  RotateCcw,
+  FolderOpen,
+  Layers,
   Trash2,
   Upload,
-  ZoomIn,
-  ZoomOut,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { CellGemmaPathologyPanel } from '../components/CellGemmaPathologyPanel';
+import { DeepZoomWsiViewer } from '../components/DeepZoomWsiViewer';
+import { ElectronicSignoffPanel } from '../components/ElectronicSignoffPanel';
+import { LimsConnectorPanel } from '../components/LimsConnectorPanel';
+import type { CellGemmaConfig, CellGemmaConnectionStatus } from '../services/cellGemmaService';
 import type { User } from '../types';
 
 interface PathologyImageRow {
@@ -51,12 +53,18 @@ interface RoiOpticalMetrics {
 interface PathologyIntelligenceProps {
   user: User | null;
   activeProjectId: string | null;
+  cellGemmaConfig?: CellGemmaConfig;
+  cellGemmaStatus?: CellGemmaConnectionStatus;
+  onOpenCellGemmaSettings?: () => void;
   onOpenAuth: () => void;
 }
 
 export const PathologyIntelligence: React.FC<PathologyIntelligenceProps> = ({
   user,
   activeProjectId,
+  cellGemmaConfig,
+  cellGemmaStatus,
+  onOpenCellGemmaSettings,
   onOpenAuth,
 }) => {
   const [images, setImages] = useState<PathologyImageRow[]>([]);
@@ -72,21 +80,38 @@ export const PathologyIntelligence: React.FC<PathologyIntelligenceProps> = ({
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
 
-  // Viewer pan/zoom & manual ROI state (up to 40x optical inspection)
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const [dragging, setDragging] = useState(false);
-  const dragStart = useRef({ x: 0, y: 0 });
+  // OpenSlide / DeepZoom WSI state
+  const [wsiStatus, setWsiStatus] = useState<{
+    openslideServerOnline: boolean;
+    openslideAvailable: boolean;
+    openslideVersion: string | null;
+    tileServerUrl: string;
+    launchCommand: string;
+  } | null>(null);
+  const [wsiSlideMeta, setWsiSlideMeta] = useState<{
+    mode: string;
+    dziUrl?: string;
+    width?: number;
+    height?: number;
+    mpp_x?: number | null;
+    objective_power?: number | null;
+    error?: string;
+  } | null>(null);
+  const [useCalibrationPyramid, setUseCalibrationPyramid] = useState(false);
+  const [localWsiPath, setLocalWsiPath] = useState('');
+  const [registeringLocalWsi, setRegisteringLocalWsi] = useState(false);
+
+  // Viewer ROI & Engine A state
   const [drawRoiMode, setDrawRoiMode] = useState(false);
   const [roiDraft, setRoiDraft] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
-  const roiStart = useRef<{ x: number; y: number } | null>(null);
-  const viewerRef = useRef<HTMLDivElement | null>(null);
-  const imgElementRef = useRef<HTMLImageElement | null>(null);
+  const captureViewerCanvasRef = useRef<() => HTMLCanvasElement | null>(() => null);
   const [opticalMetrics, setOpticalMetrics] = useState<RoiOpticalMetrics | null>(null);
   const [cellularResult, setCellularResult] = useState<any | null>(null);
   const [cellularBusy, setCellularBusy] = useState(false);
   const [showCellOverlay, setShowCellOverlay] = useState(true);
   const [cellularIsBenchmark, setCellularIsBenchmark] = useState(false);
+  const [segEngine, setSegEngine] = useState<'ruifrok_otsu' | 'stardist' | 'cellpose' | 'hovernet'>('ruifrok_otsu');
+  const [dlSegStatus, setDlSegStatus] = useState<{ online: boolean; availableBackends: string[]; sidecarUrl: string } | null>(null);
 
   const [roiLabel, setRoiLabel] = useState('');
   const [roiNotes, setRoiNotes] = useState('');
@@ -118,12 +143,19 @@ export const PathologyIntelligence: React.FC<PathologyIntelligenceProps> = ({
 
   useEffect(() => {
     loadImages();
+    apiFetch<any>('/api/wsi/status')
+      .then((s) => setWsiStatus(s))
+      .catch(() => setWsiStatus(null));
+    apiFetch<any>('/api/dl-seg/status')
+      .then((s) => setDlSegStatus(s))
+      .catch(() => setDlSegStatus(null));
   }, [user?.id, activeProjectId]);
 
   useEffect(() => {
     setOpticalMetrics(null);
     setCellularResult(null);
     setCellularIsBenchmark(false);
+    setWsiSlideMeta(null);
     if (!selectedId || !user) {
       setAnnotations([]);
       return;
@@ -133,7 +165,46 @@ export const PathologyIntelligence: React.FC<PathologyIntelligenceProps> = ({
       .catch((err) => {
         setError(err instanceof Error ? err.message : 'Unable to load ROI annotations');
       });
+
+    apiFetch<any>(`/api/wsi/slides/${selectedId}/metadata`)
+      .then((meta) => setWsiSlideMeta(meta))
+      .catch((err) => {
+        setWsiSlideMeta({
+          mode: 'openslide_offline',
+          error: err instanceof Error ? err.message : 'Unable to probe slide WSI metadata.',
+        });
+      });
   }, [selectedId, user?.id]);
+
+  const handleRegisterLocalWsi = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) return onOpenAuth();
+    if (!localWsiPath.trim()) return;
+    setRegisteringLocalWsi(true);
+    setError('');
+    try {
+      const res = await apiFetch<{ image: PathologyImageRow }>('/api/wsi/register-local', {
+        method: 'POST',
+        body: JSON.stringify({
+          filePath: localWsiPath.trim(),
+          title: title.trim() || undefined,
+          stainType,
+          magnification: magnification || '40x WSI',
+          tissueOrigin,
+          projectId: activeProjectId,
+        }),
+      });
+      setLocalWsiPath('');
+      setTitle('');
+      setUseCalibrationPyramid(false);
+      await loadImages();
+      setSelectedId(res.image.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to register local WSI slide.');
+    } finally {
+      setRegisteringLocalWsi(false);
+    }
+  };
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -155,10 +226,9 @@ export const PathologyIntelligence: React.FC<PathologyIntelligenceProps> = ({
       });
       setTitle('');
       setTissueOrigin('');
+      setUseCalibrationPyramid(false);
       await loadImages();
       setSelectedId(res.image.id);
-      setZoom(1);
-      setPan({ x: 0, y: 0 });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Image upload failed');
     } finally {
@@ -188,29 +258,40 @@ export const PathologyIntelligence: React.FC<PathologyIntelligenceProps> = ({
     }
   };
 
+  const extractViewportPixels = (maxDim: number): { width: number; height: number; data: Uint8ClampedArray } | null => {
+    const osdCanvas = captureViewerCanvasRef.current();
+    if (!osdCanvas || osdCanvas.width === 0 || osdCanvas.height === 0) return null;
+
+    const sx = roiDraft && roiDraft.w > 2 ? Math.floor((roiDraft.x / 100) * osdCanvas.width) : 0;
+    const sy = roiDraft && roiDraft.h > 2 ? Math.floor((roiDraft.y / 100) * osdCanvas.height) : 0;
+    const sw = roiDraft && roiDraft.w > 2 ? Math.max(8, Math.floor((roiDraft.w / 100) * osdCanvas.width)) : osdCanvas.width;
+    const sh = roiDraft && roiDraft.h > 2 ? Math.max(8, Math.floor((roiDraft.h / 100) * osdCanvas.height)) : osdCanvas.height;
+
+    const scale = Math.min(1, maxDim / Math.max(sw, sh));
+    const outW = Math.max(32, Math.round(sw * scale));
+    const outH = Math.max(32, Math.round(sh * scale));
+
+    const offscreen = document.createElement('canvas');
+    offscreen.width = outW;
+    offscreen.height = outH;
+    const ctx = offscreen.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(osdCanvas, sx, sy, Math.min(osdCanvas.width - sx, sw), Math.min(osdCanvas.height - sy, sh), 0, 0, outW, outH);
+    return {
+      width: outW,
+      height: outH,
+      data: ctx.getImageData(0, 0, outW, outH).data,
+    };
+  };
+
   const measureOpticalStainDensity = () => {
-    const imgEl = imgElementRef.current;
-    if (!imgEl || !imgEl.naturalWidth || !imgEl.naturalHeight) {
-      setError('Wait for the PNG/JPEG slide image to finish loading before measuring pixel density.');
+    const sample = extractViewportPixels(512);
+    if (!sample) {
+      setError('Wait for the DeepZoom slide viewport to render before measuring optical stain density.');
       return;
     }
     setError('');
-    const canvas = document.createElement('canvas');
-    const w = Math.min(512, imgEl.naturalWidth);
-    const h = Math.min(512, imgEl.naturalHeight);
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.drawImage(imgEl, 0, 0, w, h);
-
-    // Map optional ROI box (percent of container) or sample full slide
-    const sx = roiDraft && roiDraft.w > 2 ? Math.floor((roiDraft.x / 100) * w) : 0;
-    const sy = roiDraft && roiDraft.h > 2 ? Math.floor((roiDraft.y / 100) * h) : 0;
-    const sw = roiDraft && roiDraft.w > 2 ? Math.max(4, Math.floor((roiDraft.w / 100) * w)) : w;
-    const sh = roiDraft && roiDraft.h > 2 ? Math.max(4, Math.floor((roiDraft.h / 100) * h)) : h;
-
-    const data = ctx.getImageData(sx, sy, Math.min(w - sx, sw), Math.min(h - sy, sh)).data;
+    const data = sample.data;
     const totalPixels = data.length / 4;
     if (totalPixels === 0) return;
 
@@ -225,9 +306,7 @@ export const PathologyIntelligence: React.FC<PathologyIntelligenceProps> = ({
       const b = data[i + 2];
       const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
       lumSum += lum;
-      // Hematoxylin basophilia tends to elevate blue vs green/red in darker chromatin pixels
       if (b > g && lum < 0.65) blueDominantSum += (b - g) / 255;
-      // Eosin eosinophilia elevates red relative to green
       if (r > g) pinkDominantSum += (r - g) / 255;
       if (lum < 0.42) darkNucleiCount++;
     }
@@ -238,7 +317,7 @@ export const PathologyIntelligence: React.FC<PathologyIntelligenceProps> = ({
       hematoxylinIndex: Number((blueDominantSum / totalPixels).toFixed(3)),
       eosinIndex: Number((pinkDominantSum / totalPixels).toFixed(3)),
       darkNucleiPixelPct: Number(((darkNucleiCount / totalPixels) * 100).toFixed(1)),
-      regionLabel: roiDraft && roiDraft.w > 2 ? 'Drawn ROI Box' : 'Full Visible Slide',
+      regionLabel: roiDraft && roiDraft.w > 2 ? 'Drawn WSI ROI Box' : 'Visible DeepZoom Viewport',
     });
   };
 
@@ -247,6 +326,29 @@ export const PathologyIntelligence: React.FC<PathologyIntelligenceProps> = ({
     setCellularBusy(true);
     setError('');
     try {
+      if (!useSyntheticBenchmark && segEngine !== 'ruifrok_otsu') {
+        const sample = extractViewportPixels(256);
+        if (!sample) {
+          setError('Load a slide or launch the 16K Calibration DeepZoom Pyramid before running deep-learning nuclear segmentation.');
+          setCellularBusy(false);
+          return;
+        }
+        const dlRes = await apiFetch<{ analysis: any }>('/api/dl-seg/segment', {
+          method: 'POST',
+          body: JSON.stringify({
+            width: sample.width,
+            height: sample.height,
+            pixels: Array.from(sample.data),
+            model: segEngine,
+            micronsPerPixel: wsiSlideMeta?.mpp_x || (selectedImg?.magnification?.includes('40') ? 0.25 : 0.5),
+          }),
+        });
+        setCellularResult(dlRes.analysis);
+        setCellularIsBenchmark(false);
+        setShowCellOverlay(true);
+        return;
+      }
+
       let bodyPayload: Record<string, unknown>;
       if (useSyntheticBenchmark) {
         bodyPayload = {
@@ -257,32 +359,21 @@ export const PathologyIntelligence: React.FC<PathologyIntelligenceProps> = ({
           micronsPerPixel: 0.25,
         };
       } else {
-        const imgEl = imgElementRef.current;
-        if (!imgEl || !imgEl.naturalWidth || !imgEl.naturalHeight) {
-          setError('Upload and wait for a PNG/JPEG slide to finish loading, or run the Synthetic Calibration Phantom.');
+        const sample = extractViewportPixels(256);
+        if (!sample) {
+          setError('Load a slide or launch the 16K Calibration DeepZoom Pyramid first, or run Synthetic Phantom Calibration.');
           setCellularBusy(false);
           return;
         }
-        const canvas = document.createElement('canvas');
-        const maxDim = 256;
-        const scale = Math.min(1, maxDim / Math.max(imgEl.naturalWidth, imgEl.naturalHeight));
-        const w = Math.max(32, Math.round(imgEl.naturalWidth * scale));
-        const h = Math.max(32, Math.round(imgEl.naturalHeight * scale));
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) throw new Error('Canvas 2D context unavailable.');
-        ctx.drawImage(imgEl, 0, 0, w, h);
-        const rgba = Array.from(ctx.getImageData(0, 0, w, h).data);
         bodyPayload = {
           projectId: activeProjectId,
-          imageId: selectedImg?.id,
-          width: w,
-          height: h,
-          pixels: rgba,
+          imageId: useCalibrationPyramid ? undefined : selectedImg?.id,
+          width: sample.width,
+          height: sample.height,
+          pixels: Array.from(sample.data),
           channelMode: 'rgba',
           stainMode: 'he_hematoxylin',
-          micronsPerPixel: selectedImg?.magnification?.includes('40') ? 0.25 : 0.5,
+          micronsPerPixel: wsiSlideMeta?.mpp_x || (selectedImg?.magnification?.includes('40') ? 0.25 : 0.5),
         };
       }
 
@@ -301,46 +392,6 @@ export const PathologyIntelligence: React.FC<PathologyIntelligenceProps> = ({
     } finally {
       setCellularBusy(false);
     }
-  };
-
-  const handleMouseDown = (e: React.MouseEvent) => {
-    if (drawRoiMode && viewerRef.current) {
-      const rect = viewerRef.current.getBoundingClientRect();
-      const x = ((e.clientX - rect.left) / rect.width) * 100;
-      const y = ((e.clientY - rect.top) / rect.height) * 100;
-      roiStart.current = { x, y };
-      setRoiDraft({ x, y, w: 0, h: 0 });
-    } else {
-      setDragging(true);
-      dragStart.current = { x: e.clientX - pan.x, y: e.clientY - pan.y };
-    }
-  };
-
-  const handleMouseMove = (e: React.MouseEvent) => {
-    if (drawRoiMode && roiStart.current && viewerRef.current) {
-      const rect = viewerRef.current.getBoundingClientRect();
-      const cx = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
-      const cy = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
-      setRoiDraft({
-        x: Math.min(roiStart.current.x, cx),
-        y: Math.min(roiStart.current.y, cy),
-        w: Math.abs(cx - roiStart.current.x),
-        h: Math.abs(cy - roiStart.current.y),
-      });
-    } else if (dragging) {
-      setPan({ x: e.clientX - dragStart.current.x, y: e.clientY - dragStart.current.y });
-    }
-  };
-
-  const handleMouseUp = () => {
-    setDragging(false);
-    roiStart.current = null;
-  };
-
-  const handleWheelZoom = (e: React.WheelEvent) => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.2 : 0.84;
-    setZoom((z) => Math.max(0.25, Math.min(40, Number((z * factor).toFixed(2)))));
   };
 
   const saveAnnotation = async (e: React.FormEvent) => {
@@ -371,13 +422,39 @@ export const PathologyIntelligence: React.FC<PathologyIntelligenceProps> = ({
   const selectedImg = images.find((i) => i.id === selectedId) || null;
   const compareImg = images.find((i) => i.id === compareId) || null;
 
+  const isSelectedGigapixelWsi = Boolean(
+    selectedImg &&
+      (/\.(svs|ndpi|mrxs|scn|bif|vms|vmu|tif|tiff)$/i.test(selectedImg.filename) ||
+        selectedImg.mime_type === 'application/x-wsi-openslide' ||
+        selectedImg.mime_type === 'image/tiff')
+  );
+
+  const deepZoomMode: 'calibration_dzi' | 'openslide_dzi' | 'standard_image' | 'empty' = useCalibrationPyramid
+    ? 'calibration_dzi'
+    : !selectedImg
+      ? 'empty'
+      : isSelectedGigapixelWsi
+        ? wsiSlideMeta?.mode === 'openslide_deepzoom' && wsiSlideMeta.dziUrl
+          ? 'openslide_dzi'
+          : 'empty'
+        : 'standard_image';
+
+  const deepZoomSourceUrl =
+    deepZoomMode === 'calibration_dzi'
+      ? '/api/wsi/calibration/slide.dzi'
+      : deepZoomMode === 'openslide_dzi'
+        ? wsiSlideMeta?.dziUrl || null
+        : deepZoomMode === 'standard_image' && selectedImg
+          ? `/api/pathology/images/${selectedImg.id}/file`
+          : null;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800/80 pb-4">
         <div>
-          <h1 className="text-xl font-semibold text-slate-100">Pathology Intelligence</h1>
+          <h1 className="text-xl font-semibold text-slate-100">Pathology Intelligence · OpenSlide DeepZoom &amp; CellGemma Core</h1>
           <p className="text-xs text-slate-400 mt-1">
-            High-resolution histopathology viewer (up to 40x wheel zoom), pixel stain optical-density tool, ROI annotations & side-by-side slide comparison
+            Gigapixel OpenSlide / DeepZoom whole-slide viewer (.svs, .ndpi, .mrxs, .tiff, .png, .jpg) paired with Engine A morphometry, stain optics &amp; authoritative local CellGemma pathology reasoning
           </p>
         </div>
         <div className="text-[11px] font-mono text-amber-300 border border-amber-800/60 bg-amber-950/30 px-3 py-1.5 rounded">
@@ -390,10 +467,10 @@ export const PathologyIntelligence: React.FC<PathologyIntelligenceProps> = ({
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-5">
-        {/* Upload & Slide List */}
+        {/* Upload, Local Disk WSI Registration & Slide List */}
         <aside className="lg:col-span-1 space-y-4">
           <div className="border border-slate-800/90 bg-[#0D131F] rounded-md p-4 space-y-2.5">
-            <div className="text-xs font-semibold text-slate-200">Upload Histopathology Image</div>
+            <div className="text-xs font-semibold text-slate-200">Upload Histopathology / WSI Slide</div>
             <input
               value={title}
               onChange={(e) => setTitle(e.target.value)}
@@ -421,14 +498,71 @@ export const PathologyIntelligence: React.FC<PathologyIntelligenceProps> = ({
               className="w-full px-2.5 py-1.5 text-xs bg-[#070B12] border border-slate-800 rounded text-slate-100"
             />
             <label className="flex items-center justify-center gap-2 py-2 px-3 text-xs font-semibold bg-cyan-600 hover:bg-cyan-500 text-slate-950 rounded cursor-pointer">
-              <Upload className="w-3.5 h-3.5" /> {uploading ? 'Uploading...' : 'Select PNG / JPEG / TIFF'}
-              <input type="file" accept="image/png,image/jpeg,image/tiff" onChange={handleUpload} className="hidden" />
+              <Upload className="w-3.5 h-3.5" /> {uploading ? 'Uploading...' : 'Select SVS / NDPI / TIFF / PNG'}
+              <input
+                type="file"
+                accept=".svs,.ndpi,.mrxs,.scn,.bif,.tif,.tiff,.png,.jpg,.jpeg,image/png,image/jpeg,image/tiff"
+                onChange={handleUpload}
+                className="hidden"
+              />
             </label>
+
+            <button
+              type="button"
+              onClick={() => setUseCalibrationPyramid((v) => !v)}
+              className={`w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 text-[11px] font-mono rounded border ${
+                useCalibrationPyramid
+                  ? 'border-emerald-600 bg-emerald-950/40 text-emerald-200'
+                  : 'border-slate-700 hover:border-cyan-500 text-slate-300'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5 text-emerald-400" />
+              {useCalibrationPyramid ? '16K Calibration WSI Active' : 'Load 16K Calibration WSI Pyramid'}
+            </button>
           </div>
+
+          {/* Local Disk Gigapixel WSI Registration */}
+          <form onSubmit={handleRegisterLocalWsi} className="border border-slate-800/90 bg-[#0D131F] rounded-md p-4 space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-slate-200 flex items-center gap-1.5">
+                <FolderOpen className="w-3.5 h-3.5 text-cyan-400" /> Local Disk Gigapixel WSI
+              </span>
+              <span className={`font-mono text-[10px] ${wsiStatus?.openslideAvailable ? 'text-emerald-400' : 'text-amber-400'}`}>
+                {wsiStatus?.openslideAvailable ? 'OpenSlide Ready' : 'OpenSlide Standby'}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              Mount multi-GB <span className="font-mono text-slate-300">.svs / .ndpi / .mrxs</span> files directly from local workstation disk without copying over HTTP.
+            </p>
+            <input
+              value={localWsiPath}
+              onChange={(e) => setLocalWsiPath(e.target.value)}
+              placeholder="/path/to/TCGA-slide.svs"
+              className="w-full px-2.5 py-1.5 font-mono text-[11px] bg-[#070B12] border border-slate-800 rounded text-slate-100"
+            />
+            <button
+              type="submit"
+              disabled={registeringLocalWsi || !localWsiPath.trim()}
+              className="w-full py-1.5 border border-cyan-800/80 hover:border-cyan-500 bg-cyan-950/30 text-cyan-200 rounded font-medium text-[11px] disabled:opacity-50"
+            >
+              {registeringLocalWsi ? 'Mounting Slide...' : 'Mount Local WSI Path'}
+            </button>
+            <div className="font-mono text-[10px] text-slate-500 break-all">
+              Tile Server: {wsiStatus?.tileServerUrl || 'http://127.0.0.1:8001'}
+            </div>
+          </form>
+
+          {/* OMERO / DICOMweb Slide Repository Sync */}
+          <LimsConnectorPanel
+            user={user}
+            activeProjectId={activeProjectId}
+            mode="wsi_repository"
+            onOpenAuth={onOpenAuth}
+          />
 
           <div className="border border-slate-800/90 bg-[#0D131F] rounded-md p-4 space-y-2">
             <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
-              Uploaded Slides ({images.length})
+              Uploaded &amp; Mounted Slides ({images.length})
             </div>
             {images.length === 0 ? (
               <p className="text-xs text-slate-500">No histopathology images uploaded.</p>
@@ -437,21 +571,20 @@ export const PathologyIntelligence: React.FC<PathologyIntelligenceProps> = ({
                 <div
                   key={img.id}
                   className={`flex items-start justify-between gap-2 p-2.5 rounded border text-xs ${
-                    selectedId === img.id
+                    !useCalibrationPyramid && selectedId === img.id
                       ? 'border-cyan-600/80 bg-[#070B12] text-slate-100'
                       : 'border-slate-800/70 bg-[#0A0F18] text-slate-400 hover:text-slate-200'
                   }`}
                 >
                   <button
                     onClick={() => {
+                      setUseCalibrationPyramid(false);
                       setSelectedId(img.id);
-                      setZoom(1);
-                      setPan({ x: 0, y: 0 });
                     }}
                     className="flex-1 text-left min-w-0"
                   >
                     <div className="font-medium truncate">{img.title}</div>
-                    <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                    <div className="text-[11px] font-mono text-slate-500 mt-0.5 tabular-nums">
                       {img.stain_type} · {img.magnification} · {(img.file_size / 1024).toFixed(1)} KB
                     </div>
                   </button>
@@ -468,67 +601,52 @@ export const PathologyIntelligence: React.FC<PathologyIntelligenceProps> = ({
           </div>
         </aside>
 
-        {/* Main High-Res Viewer & ROI Annotator */}
+        {/* Main OpenSeadragon DeepZoom WSI Viewer & ROI Annotator */}
         <div className="lg:col-span-3 space-y-4">
           <div className="border border-slate-800/90 bg-[#0D131F] rounded-md p-4 space-y-3">
-            {/* Toolbar */}
+            {/* Analysis Action Toolbar */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
               <div className="flex flex-wrap items-center gap-2">
                 <button
-                  onClick={() => setZoom((z) => Math.min(40, Number((z * 1.4).toFixed(2))))}
-                  className="flex items-center gap-1 px-2.5 py-1.5 text-xs border border-slate-700 rounded text-slate-200 hover:border-cyan-500"
-                >
-                  <ZoomIn className="w-3.5 h-3.5" /> Zoom +
-                </button>
-                <button
-                  onClick={() => setZoom((z) => Math.max(0.25, Number((z / 1.4).toFixed(2))))}
-                  className="flex items-center gap-1 px-2.5 py-1.5 text-xs border border-slate-700 rounded text-slate-200 hover:border-cyan-500"
-                >
-                  <ZoomOut className="w-3.5 h-3.5" /> Zoom -
-                </button>
-                <button
-                  onClick={() => {
-                    setZoom(1);
-                    setPan({ x: 0, y: 0 });
-                  }}
-                  className="flex items-center gap-1 px-2.5 py-1.5 text-xs border border-slate-700 rounded text-slate-200 hover:border-cyan-500"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" /> Reset ({zoom.toFixed(1)}x)
-                </button>
-                <button
-                  onClick={() => setDrawRoiMode((v) => !v)}
-                  className={`flex items-center gap-1 px-2.5 py-1.5 text-xs border rounded ${
-                    drawRoiMode
-                      ? 'border-cyan-500 bg-cyan-950/50 text-cyan-300'
-                      : 'border-slate-700 text-slate-200 hover:border-cyan-500'
-                  }`}
-                >
-                  <MousePointerSquareDashed className="w-3.5 h-3.5" /> {drawRoiMode ? 'Drawing ROI Box...' : 'Select Tissue ROI'}
-                </button>
-                <button
                   onClick={measureOpticalStainDensity}
-                  disabled={!selectedImg || selectedImg.mime_type === 'image/tiff'}
-                  className="flex items-center gap-1 px-2.5 py-1.5 text-xs border border-teal-700 text-teal-300 hover:bg-teal-950/40 rounded disabled:opacity-40"
+                  disabled={deepZoomMode === 'empty'}
+                  className="flex items-center gap-1 px-2.5 py-1.5 text-xs border border-teal-700 text-teal-300 hover:bg-teal-950/40 rounded disabled:opacity-40 whitespace-nowrap"
                 >
                   <Activity className="w-3.5 h-3.5" /> Measure Stain Optical Density
                 </button>
+                <select
+                  value={segEngine}
+                  onChange={(e) => setSegEngine(e.target.value as any)}
+                  title="Select deterministic Engine A or local Python DL nuclear segmentation sidecar"
+                  className="px-2 py-1.5 text-xs font-mono bg-[#070B12] border border-slate-700 rounded text-slate-200"
+                >
+                  <option value="ruifrok_otsu">Engine A: Ruifrok-Otsu (Built-in)</option>
+                  <option value="stardist">DL Sidecar: StarDist {dlSegStatus?.online ? '(Online)' : '(Standby)'}</option>
+                  <option value="cellpose">DL Sidecar: Cellpose {dlSegStatus?.online ? '(Online)' : '(Standby)'}</option>
+                  <option value="hovernet">DL Sidecar: HoVer-Net {dlSegStatus?.online ? '(Online)' : '(Standby)'}</option>
+                </select>
                 <button
                   onClick={() => runCellularSegmentation(false)}
-                  disabled={cellularBusy || !selectedImg || selectedImg.mime_type === 'image/tiff'}
-                  className="flex items-center gap-1 px-2.5 py-1.5 text-xs border border-cyan-600 bg-cyan-950/40 text-cyan-200 hover:bg-cyan-900/50 rounded disabled:opacity-40"
+                  disabled={cellularBusy || deepZoomMode === 'empty'}
+                  className="flex items-center gap-1 px-2.5 py-1.5 text-xs border border-cyan-600 bg-cyan-950/40 text-cyan-200 hover:bg-cyan-900/50 rounded disabled:opacity-40 whitespace-nowrap"
                 >
-                  <Cpu className="w-3.5 h-3.5" /> {cellularBusy ? 'Segmenting...' : 'Run Automated Cell Segmentation'}
+                  <Cpu className="w-3.5 h-3.5" />{' '}
+                  {cellularBusy
+                    ? 'Segmenting...'
+                    : segEngine === 'ruifrok_otsu'
+                      ? 'Run Engine A Cell Segmentation'
+                      : `Run ${segEngine.toUpperCase()} DL Nuclei`}
                 </button>
                 <button
                   onClick={() => runCellularSegmentation(true)}
                   disabled={cellularBusy}
-                  className="flex items-center gap-1 px-2.5 py-1.5 text-xs border border-amber-700/80 text-amber-300 hover:bg-amber-950/30 rounded disabled:opacity-40"
+                  className="flex items-center gap-1 px-2.5 py-1.5 text-xs border border-amber-700/80 text-amber-300 hover:bg-amber-950/30 rounded disabled:opacity-40 whitespace-nowrap"
                 >
                   Synthetic Phantom Calibration
                 </button>
                 <button
                   onClick={() => setCompareMode((v) => !v)}
-                  className={`flex items-center gap-1 px-2.5 py-1.5 text-xs border rounded ${
+                  className={`flex items-center gap-1 px-2.5 py-1.5 text-xs border rounded whitespace-nowrap ${
                     compareMode
                       ? 'border-teal-500 bg-teal-950/50 text-teal-300'
                       : 'border-slate-700 text-slate-200 hover:border-teal-500'
@@ -538,104 +656,45 @@ export const PathologyIntelligence: React.FC<PathologyIntelligenceProps> = ({
                 </button>
               </div>
               <div className="text-[11px] font-mono text-slate-400">
-                {selectedImg ? `${selectedImg.filename} · ${selectedImg.tissue_origin || 'Origin N/A'}` : 'No slide selected'}
+                {useCalibrationPyramid
+                  ? 'Calibration DeepZoom Pyramid · 16,384 × 16,384 px (H&E)'
+                  : selectedImg
+                    ? `${selectedImg.filename} · ${selectedImg.tissue_origin || 'Origin N/A'}`
+                    : 'No slide selected'}
               </div>
             </div>
 
-            {/* Viewport */}
+            {/* OpenSeadragon Viewport (+ Optional Side-by-Side Comparison) */}
             <div className={`grid gap-3 ${compareMode ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'}`}>
-              <div
-                ref={viewerRef}
-                onMouseDown={handleMouseDown}
-                onMouseMove={handleMouseMove}
-                onMouseUp={handleMouseUp}
-                onMouseLeave={handleMouseUp}
-                onWheel={handleWheelZoom}
-                className={`relative h-[400px] border border-slate-800 bg-[#05080E] rounded overflow-hidden select-none ${
-                  drawRoiMode ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
-                }`}
-              >
-                {!selectedImg ? (
-                  <div className="h-full flex flex-col items-center justify-center text-xs text-slate-500 gap-2">
-                    <Maximize2 className="w-6 h-6 text-slate-600" />
-                    <span>Upload a PNG, JPEG, or TIFF histopathology image to inspect tissue regions.</span>
-                  </div>
-                ) : selectedImg.mime_type === 'image/tiff' ? (
-                  <div className="h-full flex flex-col items-center justify-center text-xs text-slate-300 p-4 text-center space-y-2">
-                    <div className="font-mono text-cyan-400">TIFF Archive Stored ({selectedImg.filename})</div>
-                    <p className="text-slate-400 max-w-md">
-                      Native browser rendering for uncompressed multi-page TIFF requires server tile conversion. Convert to PNG/JPEG for interactive canvas zoom/pan, or record metadata & annotations below.
-                    </p>
-                  </div>
-                ) : (
-                  <img
-                    ref={imgElementRef}
-                    src={`/api/pathology/images/${selectedImg.id}/file`}
-                    alt={selectedImg.title}
-                    draggable={false}
-                    style={{
-                      transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-                      transformOrigin: 'center center',
-                      imageRendering: zoom > 6 ? 'pixelated' : 'auto',
-                    }}
-                    className="w-full h-full object-contain pointer-events-none"
-                  />
-                )}
-
-                {annotations.map((ann) => {
-                  try {
-                    const r = JSON.parse(ann.region_json);
-                    if (typeof r.x !== 'number' || typeof r.w !== 'number' || r.w <= 0) return null;
-                    return (
-                      <div
-                        key={ann.id}
-                        style={{ left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%` }}
-                        className="absolute border border-cyan-400 bg-cyan-500/10 pointer-events-none"
-                      >
-                        <span className="bg-[#070B12]/90 text-cyan-300 text-[10px] font-mono px-1">
-                          {ann.label}
-                        </span>
-                      </div>
-                    );
-                  } catch {
-                    return null;
-                  }
-                })}
-
-                {roiDraft && roiDraft.w > 0 && (
-                  <div
-                    style={{ left: `${roiDraft.x}%`, top: `${roiDraft.y}%`, width: `${roiDraft.w}%`, height: `${roiDraft.h}%` }}
-                    className="absolute border border-dashed border-amber-400 bg-amber-400/10 pointer-events-none"
-                  />
-                )}
-
-                {cellularResult && showCellOverlay && !cellularIsBenchmark && (
-                  <svg
-                    viewBox={`0 0 ${cellularResult.width} ${cellularResult.height}`}
-                    preserveAspectRatio="xMidYMid meet"
-                    className="absolute inset-0 w-full h-full pointer-events-none"
-                  >
-                    {(cellularResult.cells || []).slice(0, 250).map((cell: any) => (
-                      <g key={cell.id}>
-                        <rect
-                          x={cell.bbox.x}
-                          y={cell.bbox.y}
-                          width={cell.bbox.w}
-                          height={cell.bbox.h}
-                          fill="none"
-                          stroke="#22d3ee"
-                          strokeWidth="0.9"
-                          opacity="0.85"
-                        />
-                        <circle cx={cell.centroidX} cy={cell.centroidY} r="1.2" fill="#f59e0b" />
-                      </g>
-                    ))}
-                  </svg>
-                )}
-              </div>
+              <DeepZoomWsiViewer
+                mode={deepZoomMode}
+                sourceUrl={deepZoomSourceUrl}
+                slideTitle={useCalibrationPyramid ? 'Calibration 16K H&E WSI' : selectedImg?.title}
+                micronsPerPixel={wsiSlideMeta?.mpp_x || (selectedImg?.magnification?.includes('40') ? 0.25 : 0.5)}
+                slideDimensions={
+                  useCalibrationPyramid
+                    ? { width: 16384, height: 16384 }
+                    : wsiSlideMeta?.width && wsiSlideMeta?.height
+                      ? { width: wsiSlideMeta.width, height: wsiSlideMeta.height }
+                      : null
+                }
+                drawRoiMode={drawRoiMode}
+                onToggleDrawRoi={() => setDrawRoiMode((v) => !v)}
+                roiDraft={roiDraft}
+                onChangeRoiDraft={setRoiDraft}
+                annotations={useCalibrationPyramid ? [] : annotations}
+                cellularOverlay={!cellularIsBenchmark ? cellularResult : null}
+                showCellOverlay={showCellOverlay}
+                onViewerCanvasReady={(fn) => {
+                  captureViewerCanvasRef.current = fn;
+                }}
+                offlineHint={
+                  !useCalibrationPyramid && isSelectedGigapixelWsi && wsiSlideMeta?.error ? wsiSlideMeta.error : null
+                }
+              />
 
               {compareMode && (
-                <div className="h-[400px] border border-slate-800 bg-[#05080E] rounded flex flex-col">
+                <div className="h-[480px] border border-slate-800 bg-[#05080E] rounded flex flex-col">
                   <div className="p-2 border-b border-slate-800">
                     <select
                       value={compareId || ''}
@@ -652,11 +711,11 @@ export const PathologyIntelligence: React.FC<PathologyIntelligenceProps> = ({
                   </div>
                   <div className="flex-1 flex items-center justify-center overflow-hidden">
                     {compareImg ? (
-                      compareImg.mime_type === 'image/tiff' ? (
+                      /\.(svs|ndpi|mrxs|scn|bif|tif|tiff)$/i.test(compareImg.filename) ? (
                         <div className="p-4 text-center text-xs space-y-1">
-                          <div className="font-mono text-cyan-400">TIFF Archive ({compareImg.filename})</div>
+                          <div className="font-mono text-cyan-400">OpenSlide WSI ({compareImg.filename})</div>
                           <p className="text-slate-400">
-                            Uncompressed TIFF slides require PNG/JPEG conversion for browser side-by-side preview.
+                            Select this gigapixel WSI as the primary slide to stream multi-level DeepZoom tiles.
                           </p>
                         </div>
                       ) : (
@@ -757,6 +816,22 @@ export const PathologyIntelligence: React.FC<PathologyIntelligenceProps> = ({
                     <div>Mean Area: <span className="text-slate-100">{cellularResult.summary?.meanAreaUm2} µm²</span></div>
                     <div>Circularity: <span className="text-amber-300">{cellularResult.summary?.meanCircularity}</span></div>
                   </div>
+                  {cellularResult.classCounts && (
+                    <div className="grid grid-cols-4 gap-1.5 pt-1 text-[10px]">
+                      <div className="px-2 py-1 rounded bg-rose-950/40 border border-rose-800/60 text-rose-200">
+                        Tumor: {cellularResult.classCounts.tumor ?? 0}
+                      </div>
+                      <div className="px-2 py-1 rounded bg-cyan-950/40 border border-cyan-800/60 text-cyan-200">
+                        Lymphocyte: {cellularResult.classCounts.lymphocyte ?? 0}
+                      </div>
+                      <div className="px-2 py-1 rounded bg-slate-900 border border-slate-700 text-slate-300">
+                        Stroma: {cellularResult.classCounts.stromal ?? 0}
+                      </div>
+                      <div className="px-2 py-1 rounded bg-amber-950/40 border border-amber-700/70 text-amber-200">
+                        Mitotic: {cellularResult.classCounts.mitotic ?? 0}
+                      </div>
+                    </div>
+                  )}
                   <div className="text-[10px] text-amber-300/90">
                     {cellularResult.disclaimer}
                   </div>
@@ -814,6 +889,38 @@ export const PathologyIntelligence: React.FC<PathologyIntelligenceProps> = ({
               </p>
             </div>
           </div>
+
+          {/* Central CellGemma Integration Layer -> Pathology Reasoning Engine -> Research Intelligence */}
+          <CellGemmaPathologyPanel
+            user={user}
+            activeProjectId={activeProjectId}
+            selectedImage={selectedImg}
+            cellularResult={cellularResult}
+            opticalMetrics={opticalMetrics}
+            roiAnnotations={annotations.map((a) => ({ label: a.label, notes: a.notes }))}
+            cellGemmaConfig={cellGemmaConfig}
+            cellGemmaStatus={cellGemmaStatus}
+            onOpenCellGemmaSettings={onOpenCellGemmaSettings}
+            onOpenAuth={onOpenAuth}
+            onSlideAnalyzed={loadImages}
+          />
+
+          {/* 21 CFR Part 11 Cryptographic Pathology Sign-Off */}
+          <ElectronicSignoffPanel
+            user={user}
+            activeProjectId={activeProjectId}
+            entityType="pathology_report"
+            entityId={selectedImg?.id || (useCalibrationPyramid ? 'calibration_wsi_16k' : 'pathology_session')}
+            entityTitle={selectedImg?.title || (useCalibrationPyramid ? '16K Calibration H&E WSI Report' : 'Active Pathology Review')}
+            payloadSnapshot={{
+              slideId: selectedImg?.id || 'calibration',
+              segmentationEngine: segEngine,
+              cellCount: cellularResult?.cellCount ?? null,
+              opticalMetrics,
+              annotationCount: annotations.length,
+            }}
+            onOpenAuth={onOpenAuth}
+          />
         </div>
       </div>
     </div>

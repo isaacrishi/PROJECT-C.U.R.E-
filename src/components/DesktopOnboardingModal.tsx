@@ -140,14 +140,8 @@ export const DesktopOnboardingModal: React.FC<DesktopOnboardingModalProps> = ({
                 </span>
                 <span>Local Workspace &amp; Optional Environment Config (cure.env)</span>
               </div>
-              <span
-                className={`px-2 py-0.5 rounded font-mono text-[10px] border ${
-                  desktopInfo?.geminiConfigured
-                    ? 'border-emerald-800 bg-emerald-950/35 text-emerald-300'
-                    : 'border-slate-700 bg-slate-900 text-slate-300'
-                }`}
-              >
-                {desktopInfo?.geminiConfigured ? 'cure.env AI Active' : 'Local SQLite Ready'}
+              <span className="px-2 py-0.5 rounded font-mono text-[10px] border border-emerald-800 bg-emerald-950/35 text-emerald-300">
+                Local SQLite Ready
               </span>
             </div>
             <p className="text-[11px] text-slate-400 leading-relaxed">

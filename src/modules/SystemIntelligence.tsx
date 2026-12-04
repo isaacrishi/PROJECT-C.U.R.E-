@@ -4,6 +4,17 @@ import { apiFetch } from '../lib/api';
 import type { User } from '../types';
 
 interface SystemHealthPayload {
+  cellGemma?: {
+    model: string;
+    status: string;
+    ready: boolean;
+    endpoint: string;
+    device: string;
+    latencyMs: number | null;
+    totalReports: number;
+    localFirstEnforced: boolean;
+    lastError: string | null;
+  };
   gemini: {
     configured: boolean;
     activeModel: string;
@@ -135,19 +146,27 @@ export const SystemIntelligence: React.FC<SystemIntelligenceProps> = ({
       {health && (
         <>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-            <div className="border border-slate-800 bg-[#0D131F] rounded-md p-4 space-y-2">
-              <div className="font-mono text-[11px] text-slate-400">AI Model & Token Telemetry</div>
-              <div className="text-sm font-semibold text-slate-100">{health.gemini.activeModel}</div>
+            <div className="border border-emerald-900/70 bg-[#0D131F] rounded-md p-4 space-y-2">
+              <div className="font-mono text-[11px] text-emerald-400">Primary Foundation Engine (Local-First)</div>
+              <div className="text-sm font-semibold text-slate-100">
+                {health.cellGemma?.model || 'google/cellgemma-e4b'}
+              </div>
               <div className="font-mono tabular-nums space-y-1 text-slate-300">
                 <div>
-                  API Status:{' '}
-                  <span className={health.gemini.configured ? 'text-emerald-400' : 'text-amber-400'}>
-                    {health.gemini.configured ? '● Key Present' : '▲ Key Missing'}
+                  Local Endpoint:{' '}
+                  <span className={health.cellGemma?.ready ? 'text-emerald-400' : 'text-amber-400'}>
+                    {health.cellGemma?.ready
+                      ? `● Connected (${health.cellGemma.device})`
+                      : `▲ ${health.cellGemma?.status || 'offline'}`}
                   </span>
                 </div>
-                <div>Responses Logged: {health.gemini.totalResponses}</div>
-                <div>Total Tokens: {health.gemini.totalTokens}</div>
-                <div>Mean Latency: {health.gemini.avgLatencyMs} ms</div>
+                <div className="truncate text-[10.5px] text-slate-400">
+                  Host: {health.cellGemma?.endpoint || 'http://127.0.0.1:8000'}
+                </div>
+                <div>Pathology Reports Logged: {health.cellGemma?.totalReports ?? 0}</div>
+                <div className="text-[10.5px] text-emerald-300/90">
+                  Execution Mode: Local-First Authoritative (100% CellGemma Core)
+                </div>
               </div>
             </div>
 

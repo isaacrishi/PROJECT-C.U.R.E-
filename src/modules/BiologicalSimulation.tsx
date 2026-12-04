@@ -315,7 +315,7 @@ export const BiologicalSimulation: React.FC<BiologicalSimulationProps> = ({
             if (parsedInterp?.interpretation) {
               setGeminiInterpretation(parsedInterp.interpretation);
               setGeminiMeta({
-                modelUsed: parsedInterp.modelUsed || 'gemini-4-hydrogen',
+                modelUsed: parsedInterp.modelUsed || 'google/cellgemma-e4b',
                 tokensUsed: Number(parsedInterp.tokensUsed || 0),
                 latencyMs: Number(parsedInterp.latencyMs || 0),
                 failoverTriggered: Boolean(parsedInterp.failoverTriggered),
@@ -433,7 +433,7 @@ export const BiologicalSimulation: React.FC<BiologicalSimulationProps> = ({
       setGeminiInterpretation(null);
       setGeminiMeta(null);
       setInterpretationError(
-        err instanceof Error ? err.message : 'Unable to interpret CellGemma output with Gemini.'
+        err instanceof Error ? err.message : 'Unable to interpret CellGemma perturbation output.'
       );
     } finally {
       setInterpreting(false);
@@ -509,7 +509,7 @@ export const BiologicalSimulation: React.FC<BiologicalSimulationProps> = ({
           cgResult.mode === 'local' ? 'Local' : 'Preview Mode'
         }) predicted ${cgResult.raw_ranked_shifts.length} ranked gene shifts (${cgResult.raw_ranked_shifts
           .slice(0, 4)
-          .join(', ')}) — driving 3D visuals & streaming to Gemini interpreter.`
+          .join(', ')}) — driving 3D visuals & streaming to CellGemma Pathology Reasoning interpreter.`
       );
 
       // Stage 2B: Pass exact raw_ranked_shifts & decoded_expression to Gemini interpreter
@@ -572,7 +572,7 @@ export const BiologicalSimulation: React.FC<BiologicalSimulationProps> = ({
           cellgemma_interpretation: geminiInterpretation
             ? {
                 interpretation: geminiInterpretation,
-                modelUsed: geminiMeta?.modelUsed ?? 'gemini-4-hydrogen',
+                modelUsed: geminiMeta?.modelUsed ?? 'google/cellgemma-e4b',
                 tokensUsed: geminiMeta?.tokensUsed ?? 0,
                 latencyMs: geminiMeta?.latencyMs ?? 0,
                 failoverTriggered: geminiMeta?.failoverTriggered ?? false,
@@ -693,7 +693,7 @@ export const BiologicalSimulation: React.FC<BiologicalSimulationProps> = ({
         if (parsedInterp?.interpretation) {
           setGeminiInterpretation(parsedInterp.interpretation);
           setGeminiMeta({
-            modelUsed: parsedInterp.modelUsed || 'gemini-4-hydrogen',
+            modelUsed: parsedInterp.modelUsed || 'google/cellgemma-e4b',
             tokensUsed: Number(parsedInterp.tokensUsed || 0),
             latencyMs: Number(parsedInterp.latencyMs || 0),
             failoverTriggered: Boolean(parsedInterp.failoverTriggered),
@@ -847,6 +847,7 @@ export const BiologicalSimulation: React.FC<BiologicalSimulationProps> = ({
             selectedCellId={selectedCell?.id ?? null}
             onSelectCell={setSelectedCell}
             cellGemmaResult={cellGemmaRun}
+            cellLine={cellLine}
           />
           {/* Hidden dependency anchor on tickVersion so metrics/canvas sync cleanly */}
           <span className="sr-only" data-tick={tickVersion} />

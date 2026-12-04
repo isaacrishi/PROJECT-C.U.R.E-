@@ -97,7 +97,8 @@ export const HOSTED_CELLGEMMA_CLOUD_URL: string =
   (typeof import.meta !== 'undefined' &&
     (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_CELLGEMMA_CLOUD_URL?.trim()) ||
   '';
-export const DEFAULT_RESOLVED_CELLGEMMA_URL = HOSTED_CELLGEMMA_CLOUD_URL || DEFAULT_CELLGEMMA_URL;
+// Local-first architecture: always default to the local CellGemma service (no automatic cloud redirects)
+export const DEFAULT_RESOLVED_CELLGEMMA_URL = DEFAULT_CELLGEMMA_URL;
 export const DEFAULT_CELLGEMMA_CONFIG: CellGemmaConfig = {
   endpointUrl: DEFAULT_RESOLVED_CELLGEMMA_URL,
   previewMode: false,
@@ -801,11 +802,18 @@ export async function probeCellGemmaEndpoint(config?: CellGemmaConfig): Promise<
       signal: controller.signal,
     });
     clearTimeout(timer);
-    if (res.ok || res.status === 404 || res.status === 405) {
+    if (res.ok) {
       let healthMeta: CellGemmaHealthMeta | undefined;
-      if (res.ok) {
-        try {
-          const json = (await res.json()) as Record<string, unknown>;
+      let authenticCellGemma = false;
+      try {
+        const json = (await res.json()) as Record<string, unknown>;
+        authenticCellGemma = Boolean(
+          (typeof json.service === 'string' && /cellgemma/i.test(json.service)) ||
+            (typeof json.model_version === 'string' && json.model_version.trim().length > 0) ||
+            (Array.isArray(json.cell_lines_loaded) && json.cell_lines_loaded.length > 0) ||
+            (Array.isArray(json.capabilities) && json.capabilities.includes('predict'))
+        );
+        if (authenticCellGemma) {
           healthMeta = {
             status: typeof json.status === 'string' ? json.status : 'ok',
             ready: typeof json.ready === 'boolean' ? json.ready : true,
@@ -819,9 +827,26 @@ export async function probeCellGemmaEndpoint(config?: CellGemmaConfig): Promise<
             cacheMisses: typeof json.cache_misses === 'number' ? json.cache_misses : undefined,
             uptimeSeconds: typeof json.uptime_seconds === 'number' ? json.uptime_seconds : undefined,
           };
-        } catch {
-          // Non-JSON /health response still indicates live server
         }
+      } catch {
+        authenticCellGemma = false;
+      }
+
+      if (!authenticCellGemma) {
+        return {
+          status: 'preview_mode',
+          latencyMs: Math.round(performance.now() - started),
+          detail: `Non-CellGemma service responded at ${parsed.origin}/health (missing CellGemma model metadata). Start scripts/cellgemma_server.py on port 8000.`,
+        };
+      }
+
+      if (healthMeta?.ready === false || healthMeta?.status === 'degraded') {
+        return {
+          status: 'preview_mode',
+          latencyMs: Math.round(performance.now() - started),
+          detail: `CellGemma server reachable at ${parsed.origin} but model weights are still loading or degraded.`,
+          healthMeta,
+        };
       }
 
       const deviceTag = healthMeta?.device ? ` · ${healthMeta.device}` : '';
@@ -837,7 +862,7 @@ export async function probeCellGemmaEndpoint(config?: CellGemmaConfig): Promise<
     return {
       status: 'preview_mode',
       latencyMs: Math.round(performance.now() - started),
-      detail: `Endpoint returned HTTP ${res.status}; using Preview Mode fallback.`,
+      detail: `Endpoint returned HTTP ${res.status}; local CellGemma not connected.`,
     };
   } catch {
     clearTimeout(timer);
@@ -941,13 +966,13 @@ export async function predictWithCellGemma(
 }
 
 /**
- * Stage 2B of the Project C.U.R.E. two-stage biological pipeline:
- * Passes the EXACT `raw_ranked_shifts` and `decoded_expression` returned by CellGemma
- * to the server-side Gemini Interpreter endpoint so Gemini strictly narrates those
- * specific gene shifts in plain English without inventing biological outcomes.
+ * Stage 2B of the Project C.U.R.E. biological pipeline:
+ * Interprets CellGemma's exact `raw_ranked_shifts` and `decoded_expression` via C.U.R.E.'s
+ * local Pathology Reasoning Engine by default (zero GEMINI_API_KEY required, zero automatic cloud egress).
  */
 export async function interpretCellGemmaWithGemini(
-  runResult: CellGemmaRunResult
+  runResult: CellGemmaRunResult,
+  options?: { enhanceWithSecondaryLlm?: boolean }
 ): Promise<{
   interpretation: CellGemmaGeminiInterpretation;
   groundingAudit?: CellGemmaGroundingAudit;
@@ -969,12 +994,70 @@ export async function interpretCellGemmaWithGemini(
       model_version: runResult.model_version,
       raw_ranked_shifts: runResult.raw_ranked_shifts,
       decoded_expression: runResult.decoded_expression,
+      enhanceWithSecondaryLlm: Boolean(options?.enhanceWithSecondaryLlm),
     }),
   });
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `Gemini interpreter failed (${res.status})`);
+    throw new Error(data.error || `CellGemma interpretation failed (${res.status})`);
   }
   return data;
+}
+
+export type CellularOperationType =
+  | 'cell_image_interpretation'
+  | 'morphology_analysis'
+  | 'classification'
+  | 'pattern_recognition'
+  | 'biological_reasoning'
+  | 'pathology_interpretation';
+
+export interface CellGemmaServerStatusResponse {
+  architecture: {
+    centralAuthoritativeModel: string;
+    pipeline: string[];
+    localFirstEnforced: boolean;
+    geminiApiKeyRequired: boolean;
+    automaticCloudRequests: boolean;
+    secondaryLlmRole: string;
+  };
+  monitor: {
+    status: 'connected' | 'degraded' | 'wrong_service' | 'offline';
+    endpointOrigin: string;
+    predictUrl: string;
+    analyzeCellularUrl: string;
+    healthUrl: string;
+    ready: boolean;
+    modelVersion: string | null;
+    device: string | null;
+    dtype: string | null;
+    capabilities: string[];
+    cellLinesLoaded: string[];
+    cacheSize: number | null;
+    uptimeSeconds: number | null;
+    latencyMs: number | null;
+    lastCheckedAt: string | null;
+    lastVerifiedInferenceAt: string | null;
+    totalInferences: number;
+    failedInferences: number;
+    consecutiveFailures: number;
+    lastError: string | null;
+    remediation: string | null;
+  };
+}
+
+export async function fetchServerCellGemmaStatus(
+  endpointUrl?: string
+): Promise<CellGemmaServerStatusResponse> {
+  const q = endpointUrl ? `?endpointUrl=${encodeURIComponent(endpointUrl)}` : '';
+  const res = await fetch(`/api/cellgemma/status${q}`, {
+    method: 'GET',
+    credentials: 'include',
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Unable to query CellGemma connection monitor (${res.status})`);
+  }
+  return data as CellGemmaServerStatusResponse;
 }

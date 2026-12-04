@@ -11,6 +11,9 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { parseSimulationCellGemma } from '../lib/reportExport';
+import { BenchmarkHarnessPanel } from '../components/BenchmarkHarnessPanel';
+import { ElectronicSignoffPanel } from '../components/ElectronicSignoffPanel';
+import { LimsConnectorPanel } from '../components/LimsConnectorPanel';
 import type { EvidenceLevel, SimulationRunRecord, User } from '../types';
 
 interface Props {
@@ -271,6 +274,38 @@ export const ValidationCentre: React.FC<Props> = ({ user, activeProjectId, onOpe
           )}
         </div>
       </div>
+
+      {/* Scientific Perturbation & Core Engine Benchmark Harness */}
+      <BenchmarkHarnessPanel
+        user={user}
+        activeProjectId={activeProjectId}
+        onOpenAuth={onOpenAuth}
+        onRunCompleted={loadLedger}
+      />
+
+      {/* Wet-Lab Benchling / ELN Protocol Export */}
+      <LimsConnectorPanel
+        user={user}
+        activeProjectId={activeProjectId}
+        mode="benchling_eln"
+        onOpenAuth={onOpenAuth}
+      />
+
+      {/* 21 CFR Part 11 Cryptographic Benchmark & Validation Sign-Off */}
+      <ElectronicSignoffPanel
+        user={user}
+        activeProjectId={activeProjectId}
+        entityType="validation_benchmark_report"
+        entityId={activeProjectId || 'global_validation_ledger'}
+        entityTitle={activeProjectId ? `Project Validation & Benchmark Report (${activeProjectId})` : 'Institutional Validation & Benchmark Ledger'}
+        payloadSnapshot={{
+          auditsCount: audits.length,
+          provenanceCount: provenance.length,
+          cellGemmaRunsCount: cellGemmaRuns.length,
+          latestAudit: auditResult?.verificationStatus || null,
+        }}
+        onOpenAuth={onOpenAuth}
+      />
 
       {/* Persisted CellGemma Grounding Audit Panel */}
       <div className="bg-[#0A0F18] border border-slate-800 rounded-lg p-4 space-y-3">

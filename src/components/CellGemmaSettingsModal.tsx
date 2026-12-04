@@ -171,29 +171,49 @@ export const CellGemmaSettingsModal: React.FC<CellGemmaSettingsModalProps> = ({
             <span className="text-[10px] opacity-80">POST /predict</span>
           </div>
 
-          {/* Two-Stage Pipeline Architecture Info */}
+          {/* Local-First CellGemma-Centric Pipeline Architecture Info */}
           <div className="p-3 bg-[#070B12] border border-slate-800/90 rounded space-y-1.5 text-[11px] text-slate-300 leading-relaxed">
-            <div className="font-mono text-[10px] uppercase tracking-wider text-cyan-400 flex items-center gap-1.5">
-              <Activity className="w-3 h-3" /> Two-Stage Biological Pipeline
+            <div className="font-mono text-[10px] uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+              <Activity className="w-3 h-3" /> CellGemma-Centric Local-First Pipeline
             </div>
             <p className="text-slate-400">
-              <span className="text-slate-200 font-medium">Stage 1 · CellGemma (google/cellgemma-e4b):</span> Predicts
-              ranked HGNC gene-expression shifts (<span className="font-mono text-cyan-300">raw_ranked_shifts</span> &amp;{' '}
-              <span className="font-mono text-cyan-300">decoded_expression</span>) from cell line &amp; perturbation.
+              <span className="text-slate-200 font-medium">Stage 1 · Local CellGemma (google/cellgemma-e4b):</span> Executes
+              cellular analysis (<span className="font-mono text-cyan-300">/analyze-cellular</span> &amp;{' '}
+              <span className="font-mono text-cyan-300">/predict</span>) for morphology, classification, pattern recognition,
+              and ranked HGNC gene-expression shifts.
             </p>
             <p className="text-slate-400">
-              <span className="text-slate-200 font-medium">Stage 2 · 3D TME + Grounded Gemini Interpreter:</span>{' '}
-              Drives 3D apoptosis, stress, and immune surface markers directly from CellGemma output while Gemini
-              translates those exact shifts into plain-English narration with a gene-grounding audit.
+              <span className="text-slate-200 font-medium">Stage 2 · Local Pathology Reasoning Engine &amp; 3D TME:</span>{' '}
+              Maps authentic CellGemma shifts into grounded pathology reports, wet-lab panels, and 3D cellular mechanics with
+              100% local on-device execution.
             </p>
           </div>
 
-          {/* Endpoint Mode Preset Switcher: Hosted Cloud GPU vs Local Workstation vs Preview */}
+          {/* Endpoint Mode Preset Switcher: Local Workstation First */}
           <div className="space-y-2">
             <div className="text-[11px] font-mono text-slate-300 uppercase tracking-wider">
               Connection Profile Preset
             </div>
             <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewMode(false);
+                  setEndpointUrl(DEFAULT_CELLGEMMA_URL);
+                  setTimeoutMs(DEFAULT_CELLGEMMA_TIMEOUT_MS);
+                  setUrlError('');
+                }}
+                className={`p-2 rounded border text-left transition-colors ${
+                  !previewMode && (endpointUrl.includes('localhost') || endpointUrl.includes('127.0.0.1'))
+                    ? 'border-emerald-500 bg-emerald-950/35 text-emerald-200'
+                    : 'border-slate-800 bg-[#070B12] text-slate-400 hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center gap-1 font-mono text-[10.5px] font-semibold">
+                  <Laptop className="w-3.5 h-3.5 text-emerald-400" /> Local GPU
+                </div>
+                <div className="text-[9.5px] opacity-80 mt-0.5">localhost:8000</div>
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -213,30 +233,11 @@ export const CellGemmaSettingsModal: React.FC<CellGemmaSettingsModalProps> = ({
                 }`}
               >
                 <div className="flex items-center gap-1 font-mono text-[10.5px] font-semibold">
-                  <Cloud className="w-3.5 h-3.5 text-cyan-400" /> Cloud GPU
+                  <Cloud className="w-3.5 h-3.5 text-cyan-400" /> Remote GPU
                 </div>
                 <div className="text-[9.5px] opacity-80 mt-0.5">
-                  {HOSTED_CELLGEMMA_CLOUD_URL ? 'Preconfigured HTTPS' : 'Modal / Cloud Run'}
+                  {HOSTED_CELLGEMMA_CLOUD_URL ? 'Custom HTTPS' : 'Optional HTTPS'}
                 </div>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPreviewMode(false);
-                  setEndpointUrl(DEFAULT_CELLGEMMA_URL);
-                  setTimeoutMs(DEFAULT_CELLGEMMA_TIMEOUT_MS);
-                  setUrlError('');
-                }}
-                className={`p-2 rounded border text-left transition-colors ${
-                  !previewMode && endpointUrl.includes('localhost')
-                    ? 'border-emerald-500 bg-emerald-950/35 text-emerald-200'
-                    : 'border-slate-800 bg-[#070B12] text-slate-400 hover:border-slate-700'
-                }`}
-              >
-                <div className="flex items-center gap-1 font-mono text-[10.5px] font-semibold">
-                  <Laptop className="w-3.5 h-3.5 text-emerald-400" /> Local GPU
-                </div>
-                <div className="text-[9.5px] opacity-80 mt-0.5">localhost:8000</div>
               </button>
               <button
                 type="button"
@@ -244,7 +245,7 @@ export const CellGemmaSettingsModal: React.FC<CellGemmaSettingsModalProps> = ({
                   setPreviewMode(true);
                   setProbeStatus('preview_mode');
                   setHealthMeta(null);
-                  setProbeMessage('Preview Mode enabled — deterministic built-in CellGemma response profiles.');
+                  setProbeMessage('Preview Mode enabled (3D simulator visual preview only — pathology reasoning strictly requires live local CellGemma).');
                 }}
                 className={`p-2 rounded border text-left transition-colors ${
                   previewMode
@@ -253,9 +254,9 @@ export const CellGemmaSettingsModal: React.FC<CellGemmaSettingsModalProps> = ({
                 }`}
               >
                 <div className="flex items-center gap-1 font-mono text-[10.5px] font-semibold">
-                  <WifiOff className="w-3.5 h-3.5 text-amber-400" /> Preview
+                  <WifiOff className="w-3.5 h-3.5 text-amber-400" /> 3D Preview
                 </div>
-                <div className="text-[9.5px] opacity-80 mt-0.5">Offline fallback</div>
+                <div className="text-[9.5px] opacity-80 mt-0.5">TME demo only</div>
               </button>
             </div>
           </div>

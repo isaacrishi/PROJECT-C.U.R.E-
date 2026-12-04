@@ -235,7 +235,7 @@ export function exportReportCsv(payload: CompiledReportPayload) {
     rows.push([
       'AI_Synthesis',
       'AI-GENERATED INTERPRETATION',
-      ai.model_used || 'gemini',
+      ai.model_used || 'google/cellgemma-e4b',
       ai.created_at,
       'unvalidated_synthesis',
       ai.content.slice(0, 400),
@@ -361,7 +361,7 @@ export function exportReportPdf(payload: CompiledReportPayload) {
     addText('No AI-assisted synthesis sessions recorded.');
   } else {
     for (const ai of payload.aiFindings.slice(0, 4)) {
-      addText(`• [Model: ${ai.model_used || 'gemini'} | ${ai.created_at}] ${ai.content}`, 9.5);
+      addText(`• [Model: ${ai.model_used || 'google/cellgemma-e4b'} | ${ai.created_at}] ${ai.content}`, 9.5);
     }
   }
 
@@ -398,7 +398,7 @@ export function exportReportPdf(payload: CompiledReportPayload) {
                 ? ' [PARTIAL GROUNDING]'
                 : '';
           addText(
-            `    Gemini Grounded Narration (${cg.interpreterModel || 'gemini'})${auditBadge}: ${cg.headline || ''} ${cg.plainEnglishSummary || ''}`.trim(),
+            `    CellGemma Grounded Narration (${cg.interpreterModel || 'google/cellgemma-e4b'})${auditBadge}: ${cg.headline || ''} ${cg.plainEnglishSummary || ''}`.trim(),
             8.5,
             false,
             [51, 65, 85]
@@ -484,7 +484,7 @@ export async function exportReportDocx(payload: CompiledReportPayload) {
     new Paragraph({ text: '6. AI-Generated Interpretations [AI-GENERATED INTERPRETATION]', heading: HeadingLevel.HEADING_1 }),
     ...(payload.aiFindings.length
       ? payload.aiFindings.slice(0, 5).map(
-          (a) => new Paragraph({ text: `[${a.model_used || 'gemini'} | ${a.created_at}] ${a.content}` })
+          (a) => new Paragraph({ text: `[${a.model_used || 'google/cellgemma-e4b'} | ${a.created_at}] ${a.content}` })
         )
       : [new Paragraph({ text: 'No AI synthesis sessions recorded.' })]),
     new Paragraph({
@@ -513,7 +513,7 @@ export async function exportReportDocx(payload: CompiledReportPayload) {
             if (cg.headline || cg.plainEnglishSummary) {
               paras.push(
                 new Paragraph({
-                  text: `  Grounded Interpretation (${cg.interpreterModel || 'gemini'}): ${cg.headline || ''} — ${cg.plainEnglishSummary || ''}`,
+                  text: `  Grounded Interpretation (${cg.interpreterModel || 'google/cellgemma-e4b'}): ${cg.headline || ''} — ${cg.plainEnglishSummary || ''}`,
                 })
               );
             }

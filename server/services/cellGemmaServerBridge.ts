@@ -12,13 +12,14 @@ import {
 export interface ServerCellGemmaOptions {
   endpointUrl?: string;
   previewMode?: boolean;
+  strictLiveOnly?: boolean;
   timeoutMs?: number;
 }
 
 /**
- * Server-side CellGemma (`google/cellgemma-e4b`) bridge used by the Autonomous Engine
- * and backend scoring pipelines. Queries the configured local or hosted Cloud GPU
- * CellGemma endpoint with automatic Preview Mode fallback if unreachable.
+ * Server-side local-first CellGemma (`google/cellgemma-e4b`) bridge.
+ * Preserves the local endpoint by default (no automatic cloud redirects).
+ * When `strictLiveOnly` is true, never fabricates preview predictions if unreachable.
  */
 export async function predictCellGemmaOnServer(
   payload: CellGemmaRequestPayload,
@@ -28,10 +29,10 @@ export async function predictCellGemmaOnServer(
   const rawUrl =
     options?.endpointUrl ||
     process.env.CELLGEMMA_ENDPOINT_URL ||
-    process.env.VITE_CELLGEMMA_CLOUD_URL ||
     DEFAULT_CELLGEMMA_URL;
   const validUrl = validateEndpointUrl(rawUrl) || DEFAULT_CELLGEMMA_URL;
-  const previewMode = Boolean(options?.previewMode);
+  const strictLiveOnly = Boolean(options?.strictLiveOnly);
+  const previewMode = !strictLiveOnly && Boolean(options?.previewMode);
   const timeoutMs = clampCellGemmaTimeoutMs(options?.timeoutMs ?? 8000);
 
   if (previewMode) {
@@ -89,6 +90,11 @@ export async function predictCellGemmaOnServer(
           ? `Timeout (${timeoutMs} ms)`
           : err.message
         : 'Endpoint unreachable';
+    if (strictLiveOnly) {
+      throw new Error(
+        `Local CellGemma inference failed at ${validUrl} (${reason}). Strict live inference is enabled; mock fallback is disabled.`
+      );
+    }
     const mock = buildPreviewCellGemmaPrediction(payload);
     return {
       ...mock,

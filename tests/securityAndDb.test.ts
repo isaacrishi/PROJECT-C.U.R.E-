@@ -59,8 +59,24 @@ test('Database: idempotent migrations and verified AES-256-GCM encrypted SQLite 
 
     const first = runDatabaseMigrations(testDb);
     const second = runDatabaseMigrations(testDb);
-    assert.equal(first.length, 4);
-    assert.equal(second.length, 4);
+    assert.equal(first.length, 7);
+    assert.equal(second.length, 7);
+    const tableRow = testDb
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'pathology_reasoning_reports'")
+      .get() as { name?: string } | undefined;
+    assert.equal(tableRow?.name, 'pathology_reasoning_reports');
+    const benchTableRow = testDb
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'benchmark_runs'")
+      .get() as { name?: string } | undefined;
+    assert.equal(benchTableRow?.name, 'benchmark_runs');
+    const esigTableRow = testDb
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'electronic_signatures'")
+      .get() as { name?: string } | undefined;
+    assert.equal(esigTableRow?.name, 'electronic_signatures');
+    const caseTableRow = testDb
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'clinical_cases'")
+      .get() as { name?: string } | undefined;
+    assert.equal(caseTableRow?.name, 'clinical_cases');
 
     const backup = createVerifiedDatabaseBackup({
       database: testDb,

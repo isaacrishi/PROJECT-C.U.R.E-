@@ -167,6 +167,60 @@ class PredictResponse(BaseModel):
     prompt_mode: str = PROMPT_MODE
 
 
+CellularOperationType = Literal[
+    "cell_image_interpretation",
+    "morphology_analysis",
+    "classification",
+    "pattern_recognition",
+    "biological_reasoning",
+    "pathology_interpretation",
+]
+
+
+class MorphometryFeatures(BaseModel):
+    cell_count: Optional[int] = None
+    cell_density_per_mm2: Optional[float] = None
+    mean_area_um2: Optional[float] = None
+    median_area_um2: Optional[float] = None
+    mean_diameter_um: Optional[float] = None
+    mean_circularity: Optional[float] = None
+    mean_eccentricity: Optional[float] = None
+    pleomorphism_area_cv_pct: Optional[float] = None
+    nuclear_area_fraction_pct: Optional[float] = None
+    hematoxylin_index: Optional[float] = None
+    eosin_index: Optional[float] = None
+    dark_nuclei_pixel_pct: Optional[float] = None
+    mean_luminance_pct: Optional[float] = None
+
+
+class AnalyzeCellularRequest(BaseModel):
+    operation: CellularOperationType = "pathology_interpretation"
+    cell_line: str = Field(default="PC-9", min_length=1, max_length=200)
+    tissue_origin: Optional[str] = Field(default=None, max_length=200)
+    stain_type: Optional[str] = Field(default="H&E", max_length=80)
+    magnification: Optional[str] = Field(default="20x", max_length=40)
+    perturbation_context: Optional[str] = Field(default=None, max_length=400)
+    research_question: Optional[str] = Field(default=None, max_length=600)
+    roi_annotations: List[str] = Field(default_factory=list)
+    morphometry: Optional[MorphometryFeatures] = None
+
+
+class AnalyzeCellularResponse(BaseModel):
+    model_version: str
+    operation: CellularOperationType
+    raw_ranked_shifts: List[str]
+    decoded_expression: List[DecodedGeneExpression]
+    cellular_classification: str
+    morphology_patterns: List[str]
+    cell_level_reasoning: str
+    raw_model_output: str
+    cached: bool = False
+    device: str = "unknown"
+    inference_ms: int = 0
+    cell_line_profile: Optional[str] = None
+    prompt_mode: str = PROMPT_MODE
+
+
 class ThreadSafeLRUCache:
     def __init__(self, maxsize: int = 512) -> None:
         self._maxsize = max(16, maxsize)
@@ -511,6 +565,168 @@ class CellGemmaRuntime:
             prompt_mode=PROMPT_MODE,
         )
 
+    def build_cellular_analysis_prompt(self, req: AnalyzeCellularRequest) -> Tuple[str, str, List[str]]:
+        profile_name, baseline_genes = resolve_baseline_cell_sentence(
+            f"{req.cell_line} {req.tissue_origin or ''}".strip()
+        )
+        baseline_sentence = " ".join(baseline_genes)
+
+        morph_lines: List[str] = []
+        if req.morphometry is not None:
+            m = req.morphometry
+            if m.cell_count is not None:
+                morph_lines.append(f"Detected cells: {m.cell_count}")
+            if m.cell_density_per_mm2 is not None:
+                morph_lines.append(f"Cellular density: {m.cell_density_per_mm2:.1f} cells/mm^2")
+            if m.mean_area_um2 is not None:
+                morph_lines.append(f"Mean nuclear/cell area: {m.mean_area_um2:.2f} um^2")
+            if m.mean_circularity is not None:
+                morph_lines.append(f"Mean circularity: {m.mean_circularity:.3f}")
+            if m.mean_eccentricity is not None:
+                morph_lines.append(f"Mean eccentricity: {m.mean_eccentricity:.3f}")
+            if m.pleomorphism_area_cv_pct is not None:
+                morph_lines.append(f"Nuclear area pleomorphism CV: {m.pleomorphism_area_cv_pct:.1f}%")
+            if m.nuclear_area_fraction_pct is not None:
+                morph_lines.append(f"Nuclear area fraction: {m.nuclear_area_fraction_pct:.1f}%")
+            if m.hematoxylin_index is not None:
+                morph_lines.append(f"Hematoxylin optical density index: {m.hematoxylin_index:.3f}")
+            if m.eosin_index is not None:
+                morph_lines.append(f"Eosin optical density index: {m.eosin_index:.3f}")
+            if m.dark_nuclei_pixel_pct is not None:
+                morph_lines.append(f"Dark chromatin pixel fraction: {m.dark_nuclei_pixel_pct:.1f}%")
+
+        morph_summary = "; ".join(morph_lines) if morph_lines else "No quantitative slide morphometry supplied."
+        roi_text = "; ".join(req.roi_annotations[:8]) if req.roi_annotations else "None"
+
+        prompt = (
+            f"Task: Authoritative CellGemma {req.operation.replace('_', ' ')} for human oncology cellular research.\n"
+            f"Organism: Homo sapiens\n"
+            f"Cell Line / Cellular Model: {req.cell_line} (profile: {profile_name})\n"
+            f"Tissue Origin: {req.tissue_origin or 'Unspecified'} | Stain: {req.stain_type or 'H&E'} | Magnification: {req.magnification or '20x'}\n"
+            f"Baseline Cell Sentence (ordered high to low expression): {baseline_sentence}.\n"
+            f"Quantitative Cellular Morphometry: {morph_summary}\n"
+            f"Pathologist / ROI Observations: {roi_text}\n"
+            f"Perturbation / Context: {req.perturbation_context or 'Baseline unperturbed cellular state'}\n"
+            f"Research Question: {req.research_question or 'Characterize cellular phenotype, morphology patterns, and transcriptomic state.'}\n"
+            "Predict the resulting cell sentence or ranked +/-HGNC gene shifts associated with this cellular and "
+            "morphological state, plus concise cellular classification and morphology reasoning:\n"
+            "Post-perturbation cell sentence and cellular state:"
+        )
+        return prompt, profile_name, baseline_genes
+
+    def analyze_cellular(self, req: AnalyzeCellularRequest) -> AnalyzeCellularResponse:
+        morph_sig = json.dumps(req.morphometry.model_dump() if req.morphometry else {}, sort_keys=True)
+        cache_key = (
+            f"cell:{req.operation}:{req.cell_line.strip().lower()}",
+            (req.tissue_origin or "").strip().lower(),
+            (req.perturbation_context or req.research_question or "").strip().lower()[:180],
+            f"{morph_sig}|{';'.join(req.roi_annotations[:5]).lower()}",
+        )
+        t0 = time.perf_counter()
+        hit = self.cache.get(cache_key)
+        if hit is not None:
+            return AnalyzeCellularResponse(
+                model_version=MODEL_ID,
+                operation=req.operation,
+                raw_ranked_shifts=hit["raw_ranked_shifts"],
+                decoded_expression=[DecodedGeneExpression(**d) for d in hit["decoded_expression"]],
+                cellular_classification=hit["cellular_classification"],
+                morphology_patterns=hit["morphology_patterns"],
+                cell_level_reasoning=hit["cell_level_reasoning"],
+                raw_model_output=hit["raw_model_output"],
+                cached=True,
+                device=self.device,
+                inference_ms=max(1, int((time.perf_counter() - t0) * 1000)),
+                cell_line_profile=hit.get("cell_line_profile"),
+                prompt_mode=PROMPT_MODE,
+            )
+
+        prompt, profile_name, baseline_genes = self.build_cellular_analysis_prompt(req)
+
+        if not self.ready or self.model is None or self.tokenizer is None:
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    f"CellGemma model {MODEL_ID} is not loaded for live cellular analysis: "
+                    f"{self.load_error or 'initializing'}. Mock substitution is disabled."
+                ),
+            )
+
+        import torch
+
+        with self._infer_lock, torch.inference_mode():
+            inputs = self.tokenizer(prompt, return_tensors="pt").to(self.device)
+            output_ids = self.model.generate(
+                **inputs,
+                max_new_tokens=MAX_NEW_TOKENS,
+                do_sample=False,
+                use_cache=True,
+                pad_token_id=self.tokenizer.eos_token_id,
+            )
+            generated_tokens = output_ids[0][inputs["input_ids"].shape[-1] :]
+            decoded_text = self.tokenizer.decode(generated_tokens, skip_special_tokens=True).strip()
+
+        shifts, decoded = self.parse_model_output(decoded_text, baseline_genes)
+        if not decoded:
+            raise HTTPException(
+                status_code=502,
+                detail="CellGemma cellular analysis returned an unparseable response with zero HGNC gene shifts.",
+            )
+
+        up_genes = [d.gene for d in decoded if d.log_fold_change > 0][:5]
+        down_genes = [d.gene for d in decoded if d.log_fold_change < 0][:5]
+        classification = (
+            f"CellGemma {profile_name} ({req.operation.replace('_', ' ')}) — "
+            f"upregulated signature [{', '.join(up_genes) or 'none'}]; "
+            f"downregulated signature [{', '.join(down_genes) or 'none'}]"
+        )
+
+        patterns: List[str] = []
+        if up_genes:
+            patterns.append(f"Elevated transcriptomic rank module: {', '.join(up_genes)}")
+        if down_genes:
+            patterns.append(f"Suppressed transcriptomic rank module: {', '.join(down_genes)}")
+        if req.morphometry and req.morphometry.pleomorphism_area_cv_pct is not None:
+            patterns.append(
+                f"Quantitative nuclear area pleomorphism CV {req.morphometry.pleomorphism_area_cv_pct:.1f}% "
+                f"paired with CellGemma {profile_name} state"
+            )
+
+        reasoning = (
+            f"Direct local {MODEL_ID} inference on {self.device} evaluated {req.cell_line} "
+            f"({req.tissue_origin or profile_name}, {req.stain_type or 'H&E'} {req.magnification or '20x'}) "
+            f"and decoded {len(decoded)} HGNC rank shifts ({', '.join(shifts[:8])})."
+        )
+
+        self.cache.set(
+            cache_key,
+            {
+                "raw_ranked_shifts": shifts,
+                "decoded_expression": [d.model_dump() for d in decoded],
+                "cellular_classification": classification,
+                "morphology_patterns": patterns,
+                "cell_level_reasoning": reasoning,
+                "raw_model_output": decoded_text[:2000],
+                "cell_line_profile": profile_name,
+            },
+        )
+
+        return AnalyzeCellularResponse(
+            model_version=MODEL_ID,
+            operation=req.operation,
+            raw_ranked_shifts=shifts,
+            decoded_expression=decoded,
+            cellular_classification=classification,
+            morphology_patterns=patterns,
+            cell_level_reasoning=reasoning,
+            raw_model_output=decoded_text[:2000],
+            cached=False,
+            device=self.device,
+            inference_ms=max(1, int((time.perf_counter() - t0) * 1000)),
+            cell_line_profile=profile_name,
+            prompt_mode=PROMPT_MODE,
+        )
+
 
 runtime = CellGemmaRuntime()
 
@@ -552,16 +768,24 @@ def root() -> Dict[str, Any]:
         "model_version": MODEL_ID,
         "prompt_mode": PROMPT_MODE,
         "ready": runtime.ready,
-        "endpoints": {"health": "GET /health", "cell_lines": "GET /cell-lines", "predict": "POST /predict"},
+        "capabilities": ["predict", "analyze_cellular", "cell_sentence_inference"],
+        "endpoints": {
+            "health": "GET /health",
+            "cell_lines": "GET /cell-lines",
+            "predict": "POST /predict",
+            "analyze_cellular": "POST /analyze-cellular",
+        },
     }
 
 
 @app.get("/health")
 def health() -> Dict[str, Any]:
     return {
+        "service": "PROJECT C.U.R.E. CellGemma Inference Server",
         "status": "ok" if runtime.ready else "degraded",
         "ready": runtime.ready,
         "model_version": MODEL_ID,
+        "capabilities": ["predict", "analyze_cellular", "cell_sentence_inference"],
         "prompt_mode": PROMPT_MODE,
         "device": runtime.device,
         "dtype": runtime.dtype,
@@ -589,6 +813,11 @@ def list_cell_lines() -> Dict[str, Any]:
 @app.post("/predict", response_model=PredictResponse)
 def predict(req: PredictRequest) -> PredictResponse:
     return runtime.predict(req)
+
+
+@app.post("/analyze-cellular", response_model=AnalyzeCellularResponse)
+def analyze_cellular(req: AnalyzeCellularRequest) -> AnalyzeCellularResponse:
+    return runtime.analyze_cellular(req)
 
 
 @app.post("/cache/clear")

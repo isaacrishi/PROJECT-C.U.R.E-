@@ -1,6 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ExternalLink, FlaskConical, Plus, Send, ShieldCheck, Trash2 } from 'lucide-react';
+import { Cpu, ExternalLink, FlaskConical, Plus, Send, Settings, ShieldCheck, Trash2 } from 'lucide-react';
 import { apiFetch, streamSsePost } from '../lib/api';
+import {
+  CELLGEMMA_CELL_LINES,
+  type CellGemmaConfig,
+  type CellGemmaConnectionStatus,
+} from '../services/cellGemmaService';
 import type {
   CitationAuditResult,
   LiteratureResult,
@@ -33,6 +38,9 @@ interface MessageRow {
 interface AiResearchEngineProps {
   user: User | null;
   activeProjectId: string | null;
+  cellGemmaConfig?: CellGemmaConfig;
+  cellGemmaStatus?: CellGemmaConnectionStatus;
+  onOpenCellGemmaSettings?: () => void;
   onOpenAuth: () => void;
   onNavigate: (mod: ModuleId) => void;
 }
@@ -40,6 +48,9 @@ interface AiResearchEngineProps {
 export const AiResearchEngine: React.FC<AiResearchEngineProps> = ({
   user,
   activeProjectId,
+  cellGemmaConfig,
+  cellGemmaStatus,
+  onOpenCellGemmaSettings,
   onOpenAuth,
   onNavigate,
 }) => {
@@ -50,7 +61,9 @@ export const AiResearchEngine: React.FC<AiResearchEngineProps> = ({
   const [objectives, setObjectives] = useState('');
   const [cancerType, setCancerType] = useState('');
   const [mechanismsInput, setMechanismsInput] = useState('');
-  const [liveGrounding, setLiveGrounding] = useState(true);
+  const [cellLine, setCellLine] = useState(CELLGEMMA_CELL_LINES[0].value);
+  const [useCellGemmaPrimary, setUseCellGemmaPrimary] = useState(true);
+  const [liveGrounding, setLiveGrounding] = useState(false);
   const [loading, setLoading] = useState(false);
   const [streamStage, setStreamStage] = useState<{ stage: string; detail: string } | null>(null);
   const [error, setError] = useState('');
@@ -142,7 +155,11 @@ export const AiResearchEngine: React.FC<AiResearchEngineProps> = ({
           objectives: objectives.trim(),
           cancerType: cancerType.trim(),
           mechanisms,
-          liveGrounding,
+          cellLine,
+          useCellGemmaPrimary,
+          localOnly: useCellGemmaPrimary,
+          cellGemmaEndpointUrl: cellGemmaConfig?.endpointUrl,
+          liveGrounding: !useCellGemmaPrimary && liveGrounding,
         },
         (event, data) => {
           if (event === 'stage') {
@@ -270,24 +287,53 @@ export const AiResearchEngine: React.FC<AiResearchEngineProps> = ({
         )}
       </aside>
 
-      {/* Main 10-Step Research Workspace */}
+      {/* Main CellGemma-Centric Research Workspace */}
       <div className="lg:col-span-3 space-y-5">
-        <div className="border-b border-slate-800/80 pb-4">
-          <h1 className="text-xl font-semibold text-slate-100">AI Research Engine</h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Structured 10-step scientific reasoning powered by Gemini API with live PubMed / Europe PMC citation grounding
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800/80 pb-4">
+          <div>
+            <h1 className="text-xl font-semibold text-slate-100">Research Intelligence Engine · CellGemma Core</h1>
+            <p className="text-xs text-slate-400 mt-1">
+              Local-first C.U.R.E. Core → CellGemma → Pathology Reasoning Engine → Research Intelligence
+            </p>
+          </div>
+          {onOpenCellGemmaSettings && (
+            <button
+              type="button"
+              onClick={onOpenCellGemmaSettings}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-mono border border-slate-700 hover:border-emerald-500 rounded text-slate-200"
+            >
+              <Cpu className="w-3.5 h-3.5 text-emerald-400" />
+              <span>
+                {cellGemmaStatus === 'local_connected' ? 'Local CellGemma Online' : 'Configure Local CellGemma'}
+              </span>
+              <Settings className="w-3 h-3 opacity-70" />
+            </button>
+          )}
         </div>
 
         {/* Investigation Context Form */}
         <form onSubmit={handleSubmit} className="border border-slate-800/90 bg-[#0D131F] rounded-md p-4 space-y-3">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">CellGemma Cellular Model</label>
+              <select
+                value={cellLine}
+                onChange={(e) => setCellLine(e.target.value)}
+                className="w-full px-2.5 py-1.5 text-xs bg-[#070B12] border border-slate-800 rounded text-slate-100 focus:outline-none focus:border-emerald-500"
+              >
+                {CELLGEMMA_CELL_LINES.map((cl) => (
+                  <option key={cl.value} value={cl.value}>
+                    {cl.label}
+                  </option>
+                ))}
+              </select>
+            </div>
             <div>
               <label className="block text-[11px] text-slate-400 mb-1">Cancer Type / Subtype</label>
               <input
                 value={cancerType}
                 onChange={(e) => setCancerType(e.target.value)}
-                placeholder="e.g., EGFR-mutant NSCLC, Triple-negative breast"
+                placeholder="e.g., EGFR-mutant NSCLC, TNBC"
                 className="w-full px-3 py-1.5 text-xs bg-[#070B12] border border-slate-800 rounded text-slate-100 focus:outline-none focus:border-cyan-500"
               />
             </div>
@@ -301,44 +347,61 @@ export const AiResearchEngine: React.FC<AiResearchEngineProps> = ({
               />
             </div>
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Biological Mechanisms (comma-separated)</label>
+              <label className="block text-[11px] text-slate-400 mb-1">Perturbation / Mechanisms</label>
               <input
                 value={mechanismsInput}
                 onChange={(e) => setMechanismsInput(e.target.value)}
-                placeholder="e.g., Immune evasion, Hypoxia, EMT"
+                placeholder="e.g., Osimertinib, Immune evasion, EMT"
                 className="w-full px-3 py-1.5 text-xs bg-[#070B12] border border-slate-800 rounded text-slate-100 focus:outline-none focus:border-cyan-500"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-[11px] text-slate-400 mb-1">Scientific Research Question</label>
+            <label className="block text-[11px] text-slate-400 mb-1">Cellular / Pathology Research Question</label>
             <textarea
               rows={3}
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
-              placeholder="Formulate a testable biological or computational oncology question..."
-              className="w-full px-3 py-2 text-sm bg-[#070B12] border border-slate-800 rounded text-slate-100 focus:outline-none focus:border-cyan-500"
+              placeholder="Formulate a testable cellular biology, pathology, or perturbation question..."
+              className="w-full px-3 py-2 text-sm bg-[#070B12] border border-slate-800 rounded text-slate-100 focus:outline-none focus:border-emerald-500"
             />
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={liveGrounding}
-                onChange={(e) => setLiveGrounding(e.target.checked)}
-                className="accent-cyan-500"
-              />
-              Ground investigation with live PubMed & Europe PMC queries
-            </label>
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="inline-flex items-center gap-2 text-xs text-emerald-300 cursor-pointer font-medium">
+                <input
+                  type="checkbox"
+                  checked={useCellGemmaPrimary}
+                  onChange={(e) => setUseCellGemmaPrimary(e.target.checked)}
+                  className="accent-emerald-500"
+                />
+                Local CellGemma Primary Pipeline (100% On-Device)
+              </label>
+              {!useCellGemmaPrimary && (
+                <label className="inline-flex items-center gap-2 text-xs text-slate-400 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={liveGrounding}
+                    onChange={(e) => setLiveGrounding(e.target.checked)}
+                    className="accent-cyan-500"
+                  />
+                  Optional supporting literature synthesis (PubMed / Europe PMC)
+                </label>
+              )}
+            </div>
             <button
               type="submit"
               disabled={loading || !question.trim()}
-              className="flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-cyan-600 hover:bg-cyan-500 text-slate-950 rounded transition-colors disabled:opacity-50"
+              className="flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded transition-colors disabled:opacity-50"
             >
               <Send className="w-3.5 h-3.5" />
-              {loading ? 'Running 10-Step Analysis...' : 'Run Structured Investigation'}
+              {loading
+                ? 'Running CellGemma Pipeline...'
+                : useCellGemmaPrimary
+                  ? 'Run Local CellGemma Investigation'
+                  : 'Run Supporting Literature Synthesis'}
             </button>
           </div>
         </form>
@@ -407,7 +470,7 @@ export const AiResearchEngine: React.FC<AiResearchEngineProps> = ({
               <div key={m.id} className="border border-slate-800 bg-[#0D131F] rounded-md p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3 text-[11px] font-mono text-slate-400">
                   <span>
-                    AI-Assisted Structured Investigation · Model: {m.model_used || 'gemini-4-hydrogen'} ·{' '}
+                    AI-Assisted Structured Investigation · Model: {m.model_used || 'google/cellgemma-e4b'} ·{' '}
                     {m.tokens_used} tokens · {m.latency_ms} ms
                   </span>
                   <div className="flex items-center gap-3">

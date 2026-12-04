@@ -594,7 +594,7 @@ export function initDatabase() {
     'INSERT OR IGNORE INTO system_settings (key, value) VALUES (?, ?)'
   );
   upsertSetting.run('gemini_model', 'gemini-4-hydrogen');
-  upsertSetting.run('ai_provider', 'gemini');
+  upsertSetting.run('ai_provider', 'ollama_local');
   upsertSetting.run('ai_local_base_url', 'http://127.0.0.1:11434');
   upsertSetting.run('ai_local_model', 'llama3.1:8b');
   upsertSetting.run('ai_daily_token_limit', '250000');
@@ -604,6 +604,14 @@ export function initDatabase() {
   upsertSetting.run('require_explicit_deidentification_ack', 'true');
   upsertSetting.run('autonomous_max_iterations_cap', '6');
   upsertSetting.run('physician_review_confidence_threshold', '0.95');
+
+  const migratedLocalFirst = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'cellgemma_local_first_migrated_v1'")
+    .get() as { value?: string } | undefined;
+  if (!migratedLocalFirst) {
+    db.prepare("UPDATE system_settings SET value = 'ollama_local' WHERE key = 'ai_provider' AND value = 'gemini'").run();
+    upsertSetting.run('cellgemma_local_first_migrated_v1', 'true');
+  }
 
   appliedMigrations = runDatabaseMigrations(db);
 }

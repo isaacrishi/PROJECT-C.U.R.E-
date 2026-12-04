@@ -7,14 +7,18 @@ coverage/
 .env*
 !.env.example
 
+# Local environments, builds & secrets
 .venv-cellgemma/
-release/
-dist/
 node_modules/
+dist/
+dist-server/
+release/
+.aistudio/
 data/.storage_key
-data/cure.db*
-.env
-
 data/.session_secret
+data/.esign_secret
+data/cure.db*
 __pycache__/
 *.pyc
+.env
+.DS_Store

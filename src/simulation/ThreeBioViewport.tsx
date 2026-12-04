@@ -20,6 +20,19 @@ import {
 import type { CellLifecycleState, TreatmentMechanism } from '../types';
 import type { SimCell } from './bioSimCore';
 import type { CellGemmaRunResult } from '../services/cellGemmaService';
+import {
+  buildLineageMembraneGeo,
+  buildLineageNucleusGeo,
+  CELL_MORPHOLOGY_ATLAS,
+  computeSurfaceAnchorPoint,
+  createSharedHallmarkGeometries,
+  disposeSharedHallmarkGeometries,
+  getCellMorphologyProfile,
+  populateCellHallmarkOrganelles,
+  type CellLineKey,
+  type MembraneSculptClass,
+  type NucleusContourClass,
+} from './cellMorphologyAtlas';
 
 interface ThreeBioViewportProps {
   cells: SimCell[];
@@ -40,6 +53,7 @@ interface ThreeBioViewportProps {
   secondaryMechanism?: TreatmentMechanism | 'none';
   secondaryConcentrationUM?: number;
   cellGemmaResult?: CellGemmaRunResult | null;
+  cellLine?: string;
 }
 
 const STATE_VISUALS: Record<
@@ -252,40 +266,6 @@ function createAdaptiveUhdBioTextures(texSize: number, maxAnisotropy: number) {
   };
 }
 
-/**
- * Generates organic sculpted sphere geometries matching distinct pathological states:
- * - healthy: smooth physiological oblate spheroid
- * - cancer: ruffled microvilli / pseudopodial protrusions
- * - apoptotic: deep lobulated zeiosis apoptotic membrane blebbing
- */
-function buildSculptedMembraneGeo(mode: 'healthy' | 'cancer' | 'apoptotic', detailSegments = 48): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(1, detailSegments, Math.round(detailSegments * 0.75));
-  const pos = geo.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    let disp = 1.0;
-    if (mode === 'healthy') {
-      disp = 1.0 + Math.sin(x * 3.1 + y * 2.7) * 0.025;
-      pos.setXYZ(i, x * disp * 1.04, y * disp * 0.92, z * disp * 1.04);
-    } else if (mode === 'cancer') {
-      const microvilli = Math.sin(x * 11 + y * 9) * Math.cos(z * 11 - x * 7) * 0.075;
-      const lobe = Math.sin(x * 3.2 - z * 2.8) * 0.08;
-      disp = 1.0 + lobe + microvilli;
-      pos.setXYZ(i, x * disp, y * disp, z * disp);
-    } else {
-      // Apoptotic membrane blebbing
-      const blebA = Math.max(0, Math.sin(x * 4.5 + y * 3.8) * Math.cos(z * 4.2));
-      const blebB = Math.max(0, Math.cos(x * 6.0 - z * 5.2) * Math.sin(y * 5.4));
-      disp = 0.84 + blebA * 0.34 + blebB * 0.22;
-      pos.setXYZ(i, x * disp, y * disp, z * disp);
-    }
-  }
-  geo.computeVertexNormals();
-  return geo;
-}
-
 function buildErythrocyteGeo(): THREE.BufferGeometry {
   // Biconcave biconnected red blood cell profile rotated cleanly around Y
   const pts: THREE.Vector2[] = [];
@@ -324,8 +304,13 @@ interface CellMeshEntry {
   actinFibers: THREE.Mesh[];
   actinMat: THREE.MeshStandardMaterial;
   receptors: THREE.Group[];
+  receptorDirs: THREE.Vector3[];
   boundLigands: THREE.Mesh[];
   ligandMat: THREE.MeshStandardMaterial;
+  hallmarkGroup: THREE.Group;
+  hallmarkPrimaryMat: THREE.MeshStandardMaterial;
+  hallmarkAccentMat: THREE.MeshStandardMaterial;
+  appliedLineageKey: CellLineKey | null;
   cellId: string;
 }
 
@@ -366,6 +351,7 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
   secondaryMechanism = 'none',
   secondaryConcentrationUM = 0,
   cellGemmaResult = null,
+  cellLine = 'PC-9 (NSCLC · EGFR del19)',
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [dockOpen, setDockOpen] = useState(true);
@@ -386,6 +372,7 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
     onSelectCell,
     cutawayMode,
     cellGemmaResult,
+    cellLine,
   });
   latestRef.current = {
     cells,
@@ -398,6 +385,7 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
     onSelectCell,
     cutawayMode,
     cellGemmaResult,
+    cellLine,
   };
 
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
@@ -444,12 +432,13 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
 
     const maxTexSize = renderer.capabilities.maxTextureSize || 2048;
     const maxAniso = isSoftwareGl ? 1 : Math.min(16, renderer.capabilities.getMaxAnisotropy() || 4);
-    const adaptiveTexSize = isSoftwareGl ? 512 : Math.min(4096, maxTexSize);
+    // Cap CPU-generated procedural normal/roughness maps to 1024px for instant <80ms mount + 16x AF crispness
+    const adaptiveTexSize = isSoftwareGl ? 512 : Math.min(1024, maxTexSize);
 
     setRenderProfileLabel(
       isSoftwareGl
         ? 'Software WebGL Balanced'
-        : `8K-Ready UHD PBR (${adaptiveTexSize}px Normal/Rough · ${maxAniso}x AF)`
+        : `UHD Anatomical PBR (${adaptiveTexSize}px Normal/Rough · ${maxAniso}x AF)`
     );
 
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
@@ -527,17 +516,41 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
 
     const { albedoTex, roughTex, normalTex } = createAdaptiveUhdBioTextures(adaptiveTexSize, maxAniso);
 
-    // High-subdivision shared cell anatomy geometries
-    const segDetail = isSoftwareGl ? 28 : 48;
-    const healthyMembraneGeo = buildSculptedMembraneGeo('healthy', segDetail);
-    const cancerMembraneGeo = buildSculptedMembraneGeo('cancer', segDetail);
-    const apoptoticMembraneGeo = buildSculptedMembraneGeo('apoptotic', segDetail);
+    // High-subdivision lineage-faithful membrane, nuclear contour, and hallmark organelle geometries
+    const segDetail = isSoftwareGl ? 28 : 44;
+    const membraneClasses: MembraneSculptClass[] = [
+      'polygonal_epithelial',
+      'cuboidal_alveolar',
+      'stellate_glial',
+      'fusiform_mesenchymal',
+      'dendritic_melanoma',
+      'columnar_intestinal',
+      'spherical_hematologic',
+      'smooth_fibroblast',
+    ];
+    const membraneGeoByClass = Object.fromEntries(
+      membraneClasses.map((cls) => [cls, buildLineageMembraneGeo(cls, segDetail)])
+    ) as Record<MembraneSculptClass, THREE.BufferGeometry>;
+    const apoptoticMembraneGeo = buildLineageMembraneGeo('apoptotic', segDetail);
 
-    const nucleusGeo = new THREE.IcosahedronGeometry(0.42, 3);
-    const npcGeo = new THREE.TorusGeometry(0.036, 0.01, 6, 8);
-    const nucleolusGeo = new THREE.SphereGeometry(0.145, 20, 16);
-    const chromatinGeo = new THREE.TorusKnotGeometry(0.22, 0.024, 54, 8, 2, 3);
-    const dnaFocusGeo = new THREE.OctahedronGeometry(0.042, 1);
+    const nucleusContours: NucleusContourClass[] = [
+      'pleomorphic_lobulated',
+      'ovoid_epithelial',
+      'elongated_spindle',
+      'reniform_indented',
+      'smooth_ovoid',
+    ];
+    const nucleusGeoByContour = Object.fromEntries(
+      nucleusContours.map((ctr) => [ctr, buildLineageNucleusGeo(ctr)])
+    ) as Record<NucleusContourClass, THREE.BufferGeometry>;
+
+    const sharedHallmarkGeos = createSharedHallmarkGeometries();
+
+    // Organelles sized relative to unit-radius nucleus (scaled by profile.ncRatio per cell)
+    const npcGeo = new THREE.TorusGeometry(0.08, 0.022, 6, 8);
+    const nucleolusGeo = new THREE.SphereGeometry(0.32, 20, 16);
+    const chromatinGeo = new THREE.TorusKnotGeometry(0.48, 0.052, 54, 8, 2, 3);
+    const dnaFocusGeo = new THREE.OctahedronGeometry(0.095, 1);
     const mitoBodyGeo = new THREE.CapsuleGeometry(0.055, 0.13, 6, 12);
     const mitoCristaeGeo = new THREE.TorusGeometry(0.058, 0.008, 6, 16);
     const erRibbonGeo = new THREE.TorusGeometry(0.51, 0.025, 10, 28, Math.PI * 1.15);
@@ -762,18 +775,21 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
         clearcoatRoughness: 0.22,
       });
 
-      const initialGeo = !cell.isCancer
-        ? healthyMembraneGeo
-        : cell.state === 'apoptotic' || cell.state === 'eliminated'
-        ? apoptoticMembraneGeo
-        : cancerMembraneGeo;
+      const activeProfile = cell.isCancer
+        ? getCellMorphologyProfile(latestRef.current.cellLine)
+        : CELL_MORPHOLOGY_ATLAS.HEALTHY_STROMA;
+
+      const initialGeo =
+        cell.isCancer && (cell.state === 'apoptotic' || cell.state === 'eliminated')
+          ? apoptoticMembraneGeo
+          : membraneGeoByClass[activeProfile.morphologyClass];
 
       const membrane = new THREE.Mesh(initialGeo, membraneMat);
       membrane.renderOrder = 2;
       membrane.userData = { cellId: cell.id };
       group.add(membrane);
 
-      // Nuclear envelope + Chromatin + Nucleolus + DNA Damage Foci
+      // Nuclear envelope (unit-radius contour scaled by profile.ncRatio) + Chromatin + Nucleolus + DNA Damage Foci
       const nucleusGroup = new THREE.Group();
       nucleusGroup.userData = { cellId: cell.id };
 
@@ -788,7 +804,10 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
         opacity: 0.68,
         depthWrite: false,
       });
-      const nucleusEnvelope = new THREE.Mesh(nucleusGeo, nucleusMat);
+      const nucleusEnvelope = new THREE.Mesh(
+        nucleusGeoByContour[activeProfile.nucleusContour],
+        nucleusMat
+      );
       nucleusEnvelope.renderOrder = 1;
       nucleusEnvelope.userData = { cellId: cell.id };
       nucleusGroup.add(nucleusEnvelope);
@@ -800,7 +819,8 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
         roughness: 0.5,
       });
       const nucleolus = new THREE.Mesh(nucleolusGeo, nucleolusMat);
-      nucleolus.position.set(0.08, 0.05, 0.04);
+      nucleolus.position.set(0.18, 0.12, 0.09);
+      nucleolus.scale.setScalar(activeProfile.nucleolusScale);
       nucleusGroup.add(nucleolus);
 
       const chromatinMat = new THREE.MeshStandardMaterial({
@@ -827,13 +847,13 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
       for (let d = 0; d < 3; d++) {
         const focus = new THREE.Mesh(dnaFocusGeo, dnaBreakMat);
         const a = (d / 3) * Math.PI * 2 + cell.phaseOffset;
-        focus.position.set(Math.cos(a) * 0.2, Math.sin(a * 1.7) * 0.15, Math.sin(a) * 0.2);
+        focus.position.set(Math.cos(a) * 0.48, Math.sin(a * 1.7) * 0.36, Math.sin(a) * 0.48);
         focus.visible = false;
         nucleusGroup.add(focus);
         dnaBreakFoci.push(focus);
       }
 
-      // Nuclear Pore Complexes (NPCs) anchored symmetrically across nuclear lamina
+      // Nuclear Pore Complexes (NPCs) anchored symmetrically across unit nuclear lamina
       const poreMat = new THREE.MeshStandardMaterial({
         color: 0x38bdf8,
         emissive: 0x0891b2,
@@ -854,7 +874,7 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
       ];
       for (const dir of npcDirs) {
         const pore = new THREE.Mesh(npcGeo, poreMat);
-        pore.position.copy(dir).multiplyScalar(0.422);
+        pore.position.copy(dir).multiplyScalar(0.99);
         pore.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
         nucleusGroup.add(pore);
         nuclearPores.push(pore);
@@ -931,7 +951,7 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
         mitochondria.push(mGrp);
       }
 
-      // Transmembrane Surface Receptors + Docked Therapeutic Ligand Complexes
+      // Transmembrane Surface Receptors + Docked Therapeutic Ligand Complexes (dynamically surface-anchored)
       const ligandMat = new THREE.MeshStandardMaterial({
         color: 0x22d3ee,
         emissive: 0x06b6d4,
@@ -949,7 +969,7 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
       for (let r = 0; r < receptorDirs.length; r++) {
         const dir = receptorDirs[r];
         const rGrp = new THREE.Group();
-        rGrp.position.copy(dir).multiplyScalar(0.95);
+        rGrp.position.copy(computeSurfaceAnchorPoint(dir, activeProfile.aspectScale, 0.96)).multiplyScalar(cell.baseRadius);
         rGrp.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
 
         const stalk = new THREE.Mesh(receptorStalkGeo, receptorMat);
@@ -965,6 +985,37 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
         receptors.push(rGrp);
         boundLigands.push(ligand);
       }
+
+      // Lineage-Specific Hallmark Organelles (glial processes, melanosomes, surfactant bodies, invadopodia, mucin vacuoles)
+      const hallmarkPrimaryMat = new THREE.MeshStandardMaterial({
+        color: vis.membraneHex,
+        emissive: vis.emissiveHex,
+        emissiveIntensity: 0.22,
+        roughness: 0.42,
+        metalness: 0.08,
+        transparent: true,
+        opacity: 0.78,
+      });
+      const hallmarkAccentMat = new THREE.MeshStandardMaterial({
+        color: activeProfile.hallmarkAccentHex,
+        emissive: activeProfile.hallmarkAccentHex,
+        emissiveIntensity: activeProfile.key === 'SK-MEL-28' ? 0.04 : 0.25,
+        roughness: activeProfile.key === 'SK-MEL-28' ? 0.26 : 0.4,
+        metalness: 0.12,
+        transparent: activeProfile.key === 'HCT116',
+        opacity: activeProfile.key === 'HCT116' ? 0.65 : 0.92,
+      });
+      const hallmarkGroup = new THREE.Group();
+      hallmarkGroup.userData = { cellId: cell.id };
+      populateCellHallmarkOrganelles({
+        group: hallmarkGroup,
+        profile: activeProfile,
+        geos: sharedHallmarkGeos,
+        primaryMat: hallmarkPrimaryMat,
+        accentMat: hallmarkAccentMat,
+        phaseOffset: cell.phaseOffset,
+      });
+      group.add(hallmarkGroup);
 
       cellsGroup.add(group);
 
@@ -992,8 +1043,13 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
         actinFibers,
         actinMat,
         receptors,
+        receptorDirs,
         boundLigands,
         ligandMat,
+        hallmarkGroup,
+        hallmarkPrimaryMat,
+        hallmarkAccentMat,
+        appliedLineageKey: activeProfile.key,
         cellId: cell.id,
       };
       cellEntries.set(cell.id, entry);
@@ -1109,8 +1165,10 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
         selectedCellId: selId,
         cutawayMode: isCutaway,
         cellGemmaResult: cgResult,
+        cellLine: liveCellLine,
       } = latestRef.current;
       const cgSignals = cgResult?.visualSignals ?? null;
+      const activeCancerProfile = getCellMorphologyProfile(liveCellLine);
 
       // Exponential camera damping for smooth 10,000x ultrastructure fly-to
       if (flyTargetRef.current) {
@@ -1153,23 +1211,49 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
         activeIds.add(cell.id);
         const entry = getOrCreateCellEntry(cell);
         const vis = STATE_VISUALS[cell.state];
+        const profile = cell.isCancer ? activeCancerProfile : CELL_MORPHOLOGY_ATLAS.HEALTHY_STROMA;
 
-        // Swap organic mesh profile when cancer cell transitions into apoptotic blebbing
-        const desiredGeo = !cell.isCancer
-          ? healthyMembraneGeo
-          : cell.state === 'apoptotic' || cell.state === 'eliminated'
-          ? apoptoticMembraneGeo
-          : cancerMembraneGeo;
+        // Re-sculpt nucleus, nucleolus, receptors, and hallmark organelles immediately if stated cellLine changed
+        if (entry.appliedLineageKey !== profile.key) {
+          entry.appliedLineageKey = profile.key;
+          entry.nucleusEnvelope.geometry = nucleusGeoByContour[profile.nucleusContour];
+          entry.nucleolus.scale.setScalar(profile.nucleolusScale);
+          entry.hallmarkAccentMat.color.setHex(profile.hallmarkAccentHex);
+          entry.hallmarkAccentMat.emissive.setHex(profile.hallmarkAccentHex);
+          entry.hallmarkAccentMat.emissiveIntensity = profile.key === 'SK-MEL-28' ? 0.04 : 0.25;
+          entry.hallmarkAccentMat.transparent = profile.key === 'HCT116';
+          entry.hallmarkAccentMat.opacity = profile.key === 'HCT116' ? 0.65 : 0.92;
+          populateCellHallmarkOrganelles({
+            group: entry.hallmarkGroup,
+            profile,
+            geos: sharedHallmarkGeos,
+            primaryMat: entry.hallmarkPrimaryMat,
+            accentMat: entry.hallmarkAccentMat,
+            phaseOffset: cell.phaseOffset,
+          });
+        }
+
+        // Swap organic membrane profile for lineage anatomy vs apoptotic zeiosis blebbing
+        const desiredGeo =
+          cell.isCancer && (cell.state === 'apoptotic' || cell.state === 'eliminated')
+            ? apoptoticMembraneGeo
+            : membraneGeoByClass[profile.morphologyClass];
         if (entry.membrane.geometry !== desiredGeo) {
           entry.membrane.geometry = desiredGeo;
         }
 
-        entry.membraneMat.color.setHex(
-          cell.isResistantClone && cell.state === 'cancer_active' ? 0xfb7185 : vis.membraneHex
-        );
+        const membraneColorHex =
+          cell.isResistantClone && cell.state === 'cancer_active'
+            ? 0xfb7185
+            : cell.state === 'cancer_active'
+            ? profile.membraneTintHex
+            : vis.membraneHex;
+        entry.membraneMat.color.setHex(membraneColorHex);
         entry.membraneMat.emissive.setHex(
           cell.isResistantClone && cell.state === 'cancer_active' ? 0x881337 : vis.emissiveHex
         );
+        entry.hallmarkPrimaryMat.color.setHex(membraneColorHex);
+        entry.hallmarkPrimaryMat.emissive.setHex(vis.emissiveHex);
         entry.nucleusMat.color.setHex(vis.nucleusHex);
         entry.nucleolusMat.color.setHex(vis.nucleolusHex);
         entry.chromatinMat.color.setHex(vis.chromatinHex);
@@ -1177,69 +1261,82 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
         entry.erMat.color.setHex(vis.erHex);
 
         const phase = animTimer * 1.4 + cell.phaseOffset;
-        let sx = cell.baseRadius;
-        let sy = cell.baseRadius;
-        let sz = cell.baseRadius;
+        const [ax, ay, az] = profile.aspectScale;
+        let sx = cell.baseRadius * ax;
+        let sy = cell.baseRadius * ay;
+        let sz = cell.baseRadius * az;
+        let nucBase = cell.baseRadius * profile.ncRatio;
 
         if (cell.state === 'healthy') {
-          const breath = 1 + Math.sin(phase) * 0.03;
+          const breath = 1 + Math.sin(phase) * 0.025;
           sx *= breath;
           sy *= breath;
           sz *= breath;
-          entry.membraneMat.opacity = Math.max(0.14, 0.56 - deepZoomReveal - cutawayDrop);
-          entry.membraneMat.roughness = 0.28;
-          entry.nucleusGroup.scale.setScalar(0.92);
-          entry.chromatinA.scale.setScalar(1.0);
-          entry.chromatinB.scale.setScalar(0.86);
+          entry.membraneMat.opacity = Math.max(0.14, 0.54 - deepZoomReveal - cutawayDrop);
+          entry.membraneMat.roughness = profile.membraneRoughness;
+          entry.nucleusGroup.scale.setScalar(nucBase);
+          entry.chromatinA.scale.setScalar(0.96);
+          entry.chromatinB.scale.setScalar(0.84);
         } else if (cell.state === 'cancer_active') {
-          const pulse = 1 + Math.sin(phase * 1.6) * 0.055;
-          sx *= pulse * 1.07;
-          sy *= (1 / Math.sqrt(pulse)) * 1.04;
-          sz *= pulse * 1.07;
-          entry.membraneMat.opacity = Math.max(0.15, 0.64 - deepZoomReveal - cutawayDrop);
-          entry.membraneMat.roughness = 0.34;
-          entry.nucleusGroup.scale.setScalar(1.16);
-          entry.chromatinA.scale.setScalar(1.08);
-          entry.chromatinB.scale.setScalar(0.95);
-        } else if (cell.state === 'treatment_exposed') {
-          sx *= 1.02 + Math.sin(phase * 2.2) * 0.04;
-          sy *= 1.02 + Math.cos(phase * 2.2) * 0.04;
-          sz *= 1.02;
+          const pulse = 1 + Math.sin(phase * 1.6) * 0.045;
+          sx *= pulse * 1.04;
+          sy *= (1 / Math.sqrt(pulse)) * 1.02;
+          sz *= pulse * 1.04;
           entry.membraneMat.opacity = Math.max(0.15, 0.62 - deepZoomReveal - cutawayDrop);
+          entry.membraneMat.roughness = profile.membraneRoughness;
+          entry.nucleusGroup.scale.setScalar(nucBase * 1.06);
+          entry.chromatinA.scale.setScalar(1.06);
+          entry.chromatinB.scale.setScalar(0.94);
+        } else if (cell.state === 'treatment_exposed') {
+          sx *= 1.02 + Math.sin(phase * 2.2) * 0.035;
+          sy *= 1.02 + Math.cos(phase * 2.2) * 0.035;
+          sz *= 1.02;
+          entry.membraneMat.opacity = Math.max(0.15, 0.6 - deepZoomReveal - cutawayDrop);
           entry.membraneMat.emissiveIntensity = 0.55;
-          entry.nucleusGroup.scale.setScalar(1.05);
+          entry.nucleusGroup.scale.setScalar(nucBase);
           entry.chromatinA.scale.setScalar(0.98);
           entry.chromatinB.scale.setScalar(0.86);
         } else if (cell.state === 'stressed_damaged') {
-          sx *= 1 + Math.sin(phase * 4.5) * 0.11;
-          sy *= 1 - Math.sin(phase * 4.5) * 0.09;
-          sz *= 1 + Math.cos(phase * 3.8) * 0.1;
-          entry.membraneMat.opacity = Math.max(0.16, 0.68 - deepZoomReveal - cutawayDrop);
+          sx *= 1 + Math.sin(phase * 4.5) * 0.1;
+          sy *= 1 - Math.sin(phase * 4.5) * 0.08;
+          sz *= 1 + Math.cos(phase * 3.8) * 0.09;
+          entry.membraneMat.opacity = Math.max(0.16, 0.66 - deepZoomReveal - cutawayDrop);
           entry.membraneMat.roughness = 0.56;
-          entry.nucleusGroup.scale.setScalar(0.88);
+          entry.nucleusGroup.scale.setScalar(nucBase * 0.88);
           entry.chromatinA.scale.setScalar(0.84);
           entry.chromatinB.scale.setScalar(0.72);
         } else if (cell.state === 'apoptotic') {
           const shrink = Math.max(0.45, 1 - cell.apoptoticProgress * 0.52);
-          sx *= shrink + Math.sin(phase * 6) * 0.1;
-          sy *= shrink + Math.cos(phase * 6) * 0.1;
+          sx *= shrink + Math.sin(phase * 6) * 0.09;
+          sy *= shrink + Math.cos(phase * 6) * 0.09;
           sz *= shrink;
-          entry.membraneMat.opacity = Math.max(0.14, 0.66 - cell.apoptoticProgress * 0.42 - deepZoomReveal * 0.4 - cutawayDrop * 0.5);
+          entry.membraneMat.opacity = Math.max(
+            0.14,
+            0.66 - cell.apoptoticProgress * 0.42 - deepZoomReveal * 0.4 - cutawayDrop * 0.5
+          );
           entry.membraneMat.roughness = 0.72;
-          entry.nucleusGroup.scale.setScalar(Math.max(0.46, 0.9 - cell.apoptoticProgress * 0.42));
-          entry.chromatinA.position.set(0.08 * cell.apoptoticProgress, 0.05, 0);
-          entry.chromatinB.position.set(-0.08 * cell.apoptoticProgress, -0.05, 0);
+          entry.nucleusGroup.scale.setScalar(nucBase * Math.max(0.46, 0.9 - cell.apoptoticProgress * 0.42));
+          entry.chromatinA.position.set(0.14 * cell.apoptoticProgress, 0.08, 0);
+          entry.chromatinB.position.set(-0.14 * cell.apoptoticProgress, -0.08, 0);
         } else {
           sx *= 0.28;
           sy *= 0.24;
           sz *= 0.28;
           entry.membraneMat.opacity = 0.14;
-          entry.nucleusGroup.scale.setScalar(0.32);
+          entry.nucleusGroup.scale.setScalar(nucBase * 0.34);
         }
 
+        entry.nucleusGroup.position.set(0, profile.nucleusOffsetY * cell.baseRadius, 0);
         entry.group.position.set(cell.x, cell.y + Math.sin(phase * 0.7) * 0.045, cell.z);
         entry.membrane.scale.set(sx, sy, sz);
         entry.group.rotation.y = Math.sin(phase * 0.25) * 0.35;
+
+        const hallmarkAliveScale =
+          cell.state === 'apoptotic'
+            ? cell.baseRadius * Math.max(0.45, 1 - cell.apoptoticProgress * 0.5)
+            : cell.baseRadius;
+        entry.hallmarkGroup.visible = cell.state !== 'eliminated';
+        entry.hallmarkGroup.scale.setScalar(hallmarkAliveScale);
 
         entry.chromatinA.rotation.y = animTimer * 0.25 + cell.phaseOffset;
         entry.chromatinB.rotation.z = -animTimer * 0.2;
@@ -1327,7 +1424,9 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
           : Math.ceil(Math.min(4, cell.intracellularDose * 4));
         const receptorScaleBoost = immuneMarkerBoost ? 1 + immuneSurfaceExpr * 0.42 : 1;
         for (let r = 0; r < entry.receptors.length; r++) {
+          const dir = entry.receptorDirs[r];
           entry.receptors[r].visible = alive;
+          entry.receptors[r].position.set(dir.x * sx * 0.96, dir.y * sy * 0.96, dir.z * sz * 0.96);
           entry.receptors[r].scale.setScalar(cell.baseRadius * receptorScaleBoost);
           entry.boundLigands[r].visible = hasLigand && r < activeReceptorCount;
         }
@@ -1403,6 +1502,8 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
           entry.erMat.dispose();
           entry.actinMat.dispose();
           entry.ligandMat.dispose();
+          entry.hallmarkPrimaryMat.dispose();
+          entry.hallmarkAccentMat.dispose();
           cellEntries.delete(cid);
         }
       }
@@ -1594,13 +1695,15 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
         entry.erMat.dispose();
         entry.actinMat.dispose();
         entry.ligandMat.dispose();
+        entry.hallmarkPrimaryMat.dispose();
+        entry.hallmarkAccentMat.dispose();
       }
       cellEntries.clear();
 
-      healthyMembraneGeo.dispose();
-      cancerMembraneGeo.dispose();
+      Object.values(membraneGeoByClass).forEach((g) => g.dispose());
       apoptoticMembraneGeo.dispose();
-      nucleusGeo.dispose();
+      Object.values(nucleusGeoByContour).forEach((g) => g.dispose());
+      disposeSharedHallmarkGeometries(sharedHallmarkGeos);
       npcGeo.dispose();
       nucleolusGeo.dispose();
       chromatinGeo.dispose();
@@ -1647,6 +1750,12 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
   }, []);
 
   const selectedCell = cells.find((c) => c.id === selectedCellId) ?? null;
+  const activeLineageProfile = getCellMorphologyProfile(cellLine);
+  const selectedCellProfile = selectedCell
+    ? selectedCell.isCancer
+      ? activeLineageProfile
+      : CELL_MORPHOLOGY_ATLAS.HEALTHY_STROMA
+    : null;
   const scaleInfo = magnificationToScaleLabel(magnificationX);
 
   const inspectActiveTarget = (targetDist: number) => {
@@ -1691,6 +1800,18 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
         </div>
         <div className="text-[9.5px] font-mono text-slate-500 truncate" title={renderProfileLabel}>
           {renderProfileLabel}
+        </div>
+        <div className="pt-1 border-t border-slate-800/80 text-[9.5px] font-mono space-y-0.5">
+          <div className="flex items-center justify-between text-cyan-300">
+            <span className="truncate">{activeLineageProfile.key} Anatomy</span>
+            <span className="text-slate-400 shrink-0">N:C {activeLineageProfile.ncRatio.toFixed(2)}</span>
+          </div>
+          <div className="text-slate-400 truncate" title={activeLineageProfile.morphologyLabel}>
+            {activeLineageProfile.morphologyLabel}
+          </div>
+          <div className="text-amber-300/90 truncate" title={activeLineageProfile.hallmarkLabel}>
+            Hallmark: {activeLineageProfile.hallmarkLabel}
+          </div>
         </div>
         <div className="grid grid-cols-2 gap-x-2.5 gap-y-1 text-[10px] text-slate-300 pt-0.5">
           {(Object.keys(STATE_VISUALS) as CellLifecycleState[]).map((st) => (
@@ -1847,6 +1968,18 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
             <div className="text-emerald-300 text-right tabular-nums">
               {(selectedCell.healthIntegrity * 100).toFixed(1)}%
             </div>
+            {selectedCellProfile && (
+              <>
+                <div className="text-slate-400">Stated Lineage</div>
+                <div className="text-slate-100 text-right truncate">{selectedCellProfile.key}</div>
+                <div className="text-slate-400">Diameter / N:C</div>
+                <div className="text-cyan-300 text-right tabular-nums">
+                  {selectedCellProfile.typicalDiameterUm} · {selectedCellProfile.ncRatio.toFixed(2)}
+                </div>
+                <div className="text-slate-400">Nuclear Contour</div>
+                <div className="text-slate-200 text-right">{selectedCellProfile.nucleusContour.replace(/_/g, ' ')}</div>
+              </>
+            )}
             {selectedCell.isCancer && typeof selectedCell.immuneSurfaceExpression === 'number' && (
               <>
                 <div className="text-slate-400">Immune Surface Markers</div>
@@ -1856,10 +1989,22 @@ export const ThreeBioViewport: React.FC<ThreeBioViewportProps> = ({
               </>
             )}
           </div>
-          <div className="p-2 bg-[#050911] border border-slate-800/80 rounded text-[10px] text-slate-300 leading-relaxed">
-            <span className="font-mono text-cyan-400">Ultrastructure: </span>
-            {STATE_VISUALS[selectedCell.state].ultrastructureNote}
-          </div>
+          {selectedCellProfile && (
+            <div className="p-2 bg-[#050911] border border-slate-800/80 rounded text-[10px] text-slate-300 leading-relaxed space-y-1">
+              <div>
+                <span className="font-mono text-amber-300">Morphology: </span>
+                {selectedCellProfile.ultrastructureSummary}
+              </div>
+              <div>
+                <span className="font-mono text-teal-300">Receptors: </span>
+                {selectedCellProfile.receptorSignature}
+              </div>
+              <div>
+                <span className="font-mono text-cyan-400">State Ultrastructure: </span>
+                {STATE_VISUALS[selectedCell.state].ultrastructureNote}
+              </div>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-1.5 pt-0.5">
             <button
               onClick={() => focusCellAtMagnification(selectedCell, 0.84)}

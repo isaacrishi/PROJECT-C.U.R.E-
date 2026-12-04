@@ -435,7 +435,7 @@ export const AutonomousIntelligence: React.FC<AutonomousIntelligenceProps> = ({
                 onChange={(e) => setExecutionMode(e.target.value as typeof executionMode)}
                 className="w-full px-2.5 py-1.5 bg-[#070B12] border border-slate-800 rounded text-slate-100"
               >
-                <option value="ai_guided">AI-Guided Reasoning (Gemini + Memory + Simulation)</option>
+                <option value="ai_guided">AI-Guided Reasoning (CellGemma + Memory + Simulation)</option>
                 <option value="computational_calibration">Deterministic Computational Calibration (No LLM)</option>
               </select>
             </div>

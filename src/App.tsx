@@ -13,12 +13,14 @@ import {
   FolderKanban,
   Info,
   LayoutDashboard,
+  Layers,
   Library,
   LogOut,
   Menu,
   Microscope,
   Network,
   Orbit,
+  ScanLine,
   Settings,
   ShieldCheck,
   Sparkles,
@@ -63,6 +65,8 @@ import { BiologicalSimulation } from './modules/BiologicalSimulation';
 import { GenomicResearch } from './modules/GenomicResearch';
 import { DrugDiscovery } from './modules/DrugDiscovery';
 import { ValidationCentre } from './modules/ValidationCentre';
+import { SingleCellSpatial } from './modules/SingleCellSpatial';
+import { ClinicalCaseDossier } from './modules/ClinicalCaseDossier';
 
 const NAV_ITEMS: Array<{ id: ModuleId; label: string; icon: React.FC<{ className?: string }> }> = [
   { id: 'command_centre', label: 'COMMAND CENTRE', icon: LayoutDashboard },
@@ -73,8 +77,10 @@ const NAV_ITEMS: Array<{ id: ModuleId; label: string; icon: React.FC<{ className
   { id: 'cancer_biology', label: 'CANCER BIOLOGY', icon: Network },
   { id: 'molecular_intelligence', label: 'MOLECULAR INTELLIGENCE', icon: Dna },
   { id: 'genomic_research', label: 'GENOMIC RESEARCH', icon: Dna },
-  { id: 'drug_discovery', label: 'DRUG DISCOVERY', icon: Atom },
+  { id: 'single_cell_spatial', label: 'SINGLE-CELL & SPATIAL', icon: Layers },
+  { id: 'drug_discovery', label: 'DRUG DISCOVERY & DOCKING', icon: Atom },
   { id: 'pathology_intelligence', label: 'PATHOLOGY INTELLIGENCE', icon: Microscope },
+  { id: 'clinical_case_dossier', label: 'CASE TIMELINE & DICOM', icon: ScanLine },
   { id: 'tumour_microenvironment', label: 'TUMOUR MICROENVIRONMENT', icon: Activity },
   { id: 'hypothesis_lab', label: 'HYPOTHESIS LAB', icon: FlaskConical },
   { id: 'experiment_design', label: 'EXPERIMENT DESIGN', icon: TestTube2 },
@@ -242,6 +248,9 @@ export default function App() {
           <AiResearchEngine
             user={user}
             activeProjectId={activeProjectId}
+            cellGemmaConfig={cellGemmaConfig}
+            cellGemmaStatus={cellGemmaStatus}
+            onOpenCellGemmaSettings={() => setCellGemmaSettingsOpen(true)}
             onOpenAuth={() => setAuthModalOpen(true)}
             onNavigate={navigate}
           />
@@ -279,6 +288,14 @@ export default function App() {
             onOpenAuth={() => setAuthModalOpen(true)}
           />
         );
+      case 'single_cell_spatial':
+        return (
+          <SingleCellSpatial
+            user={user}
+            activeProjectId={activeProjectId}
+            onOpenAuth={() => setAuthModalOpen(true)}
+          />
+        );
       case 'drug_discovery':
         return (
           <DrugDiscovery
@@ -291,6 +308,17 @@ export default function App() {
       case 'pathology_intelligence':
         return (
           <PathologyIntelligence
+            user={user}
+            activeProjectId={activeProjectId}
+            cellGemmaConfig={cellGemmaConfig}
+            cellGemmaStatus={cellGemmaStatus}
+            onOpenCellGemmaSettings={() => setCellGemmaSettingsOpen(true)}
+            onOpenAuth={() => setAuthModalOpen(true)}
+          />
+        );
+      case 'clinical_case_dossier':
+        return (
+          <ClinicalCaseDossier
             user={user}
             activeProjectId={activeProjectId}
             onOpenAuth={() => setAuthModalOpen(true)}

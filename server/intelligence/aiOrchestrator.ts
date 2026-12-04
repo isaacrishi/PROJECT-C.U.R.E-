@@ -33,6 +33,7 @@ export interface AiCompletionResult {
 export interface ProviderStatusInfo {
   id: AiProviderId;
   label: string;
+  role: 'supporting_optional';
   mode: 'cloud' | 'local_offline';
   configured: boolean;
   defaultModel: string;
@@ -52,7 +53,7 @@ function getSetting(key: string, fallback: string): string {
 }
 
 export function getActiveAiConfiguration() {
-  const provider = (process.env.AI_PROVIDER || getSetting('ai_provider', 'gemini')) as AiProviderId;
+  const provider = (process.env.AI_PROVIDER || getSetting('ai_provider', 'ollama_local')) as AiProviderId;
   const geminiModel = getSetting('gemini_model', 'gemini-4-hydrogen');
   const ollamaBaseUrl = (
     process.env.OLLAMA_BASE_URL || getSetting('ai_local_base_url', 'http://127.0.0.1:11434')
@@ -66,7 +67,7 @@ export function getActiveAiConfiguration() {
   return {
     provider: (['gemini', 'ollama_local', 'openai_compatible'].includes(provider)
       ? provider
-      : 'gemini') as AiProviderId,
+      : 'ollama_local') as AiProviderId,
     geminiModel,
     ollamaBaseUrl,
     ollamaModel,
@@ -80,34 +81,26 @@ export function getActiveAiConfiguration() {
 
 export function listAvailableAiProviders(): ProviderStatusInfo[] {
   const cfg = getActiveAiConfiguration();
-  const geminiConfigured = Boolean(getGeminiClient());
   return [
     {
-      id: 'gemini',
-      label: 'Google Gemini API (Cloud)',
-      mode: 'cloud',
-      configured: geminiConfigured,
-      defaultModel: cfg.geminiModel,
-      endpoint: 'https://generativelanguage.googleapis.com',
-      privacyNote: 'PHI/PII automated redaction applied before external transmission.',
-    },
-    {
       id: 'ollama_local',
-      label: 'Local Ollama Runtime (On-Device / Apple Silicon)',
+      label: 'Local Ollama Runtime (Supporting Text Only)',
+      role: 'supporting_optional',
       mode: 'local_offline',
       configured: Boolean(cfg.ollamaBaseUrl),
       defaultModel: cfg.ollamaModel,
       endpoint: cfg.ollamaBaseUrl,
-      privacyNote: 'Zero external cloud egress; executes strictly on local workstation.',
+      privacyNote: 'Zero external cloud egress; optional supporting text assistant (never replaces CellGemma).',
     },
     {
       id: 'openai_compatible',
-      label: 'OpenAI-Compatible Research Gateway',
+      label: 'OpenAI-Compatible Gateway (Optional Supporting Text)',
+      role: 'supporting_optional',
       mode: 'cloud',
       configured: Boolean(cfg.customBaseUrl && cfg.customApiKeyConfigured),
       defaultModel: process.env.AI_CUSTOM_MODEL || 'gpt-4o-mini',
       endpoint: cfg.customBaseUrl || 'Not configured (set AI_CUSTOM_BASE_URL)',
-      privacyNote: 'PHI/PII automated redaction applied before external transmission.',
+      privacyNote: 'Optional supporting text gateway only (never replaces CellGemma). PHI redaction enforced.',
     },
   ];
 }
@@ -176,23 +169,7 @@ export async function probeAiProvider(providerId: AiProviderId): Promise<{
   const started = Date.now();
 
   if (providerId === 'gemini') {
-    const client = getGeminiClient();
-    if (!client) {
-      return {
-        provider: 'gemini',
-        reachable: false,
-        latencyMs: Date.now() - started,
-        modelsDetected: [],
-        message: 'GEMINI_API_KEY is not configured in server environment.',
-      };
-    }
-    return {
-      provider: 'gemini',
-      reachable: true,
-      latencyMs: Date.now() - started,
-      modelsDetected: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
-      message: `Gemini API credentials configured. Active model: ${cfg.geminiModel}.`,
-    };
+    return probeAiProvider('ollama_local');
   }
 
   if (providerId === 'ollama_local') {
@@ -298,42 +275,7 @@ export async function runModularAiCompletion(req: AiCompletionRequest): Promise<
 
   try {
     if (provider === 'gemini') {
-      const ai = getGeminiClient();
-      if (!ai) {
-        throw new Error('GEMINI_API_KEY is not configured in server environment.');
-      }
-      const model = req.modelOverride || cfg.geminiModel;
-      const { response, modelUsed, failoverNote } = await callGeminiWithFailover({
-        ai,
-        primaryModel: model,
-        contents: safePrompt,
-        config: {
-          systemInstruction: req.systemInstruction,
-          ...(req.jsonMode ? { responseMimeType: 'application/json' } : {}),
-        },
-      });
-      const latencyMs = Date.now() - started;
-      const tokensUsed = response.usageMetadata?.totalTokenCount ?? 0;
-      logAiUsage({
-        userId: req.userId,
-        projectId: req.projectId,
-        provider: 'gemini',
-        model: modelUsed,
-        operation: req.operation,
-        tokensUsed,
-        latencyMs,
-        phiRedactionsCount: phiScan.totalFindings,
-        status: 'success',
-      });
-      return {
-        provider: 'gemini',
-        model: modelUsed,
-        text: response.text ?? '',
-        tokensUsed,
-        latencyMs,
-        phiScan,
-        failoverNote,
-      };
+      throw new Error('Local CellGemma and Ollama are the active providers. Configure your local CellGemma endpoint in Settings.');
     }
 
     if (provider === 'ollama_local') {
