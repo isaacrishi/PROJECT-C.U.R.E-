@@ -1,6 +1,7 @@
 # PROJECT C.U.R.E. (v2.0.0)
 
-📄 **[Read the Technical Report (PDF)](docs/PROJECT_CURE_v2_Technical_Report.pdf)**
+📄 **[Read the Technical Report (PDF)](docs/PROJECT%20C.U.R.E.%20v2.0.0%20Technical%20Report.pdf)**
+
 
 **Continuous Understanding and Research Engine** (C.U.R.E)
 
