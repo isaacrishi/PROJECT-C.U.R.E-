@@ -6,7 +6,8 @@
 Built independently by **I.R.A.I. Corp** (Isaac Rishi Artificial Intelligence Corp).
 
 <!-- Paste your GitHub user-attachments demo video URL on the line below once uploaded -->
-<!-- https://github.com/user-attachments/assets/YOUR-VIDEO-ID -->
+<!-- https://github.com/user-attachments/assets/YOUR-VIDEO-ID --> https://github.com/user-attachments/assets/c32fb4d4-8003-43a2-bbbd-d1a1b838b5a1
+
 
 ---
 
