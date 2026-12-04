@@ -1,5 +1,8 @@
 # PROJECT C.U.R.E. (v2.0.0)
-**Continuous Understanding and Research Engine**
+
+📄 **[Read the Technical Report (PDF)](docs/PROJECT_CURE_v2_Technical_Report.pdf)**
+
+**Continuous Understanding and Research Engine** (C.U.R.E)
 
 > An open-source, local-first, cross-platform (**macOS, Windows, and Linux**) oncology research workstation integrating **Google DeepMind's `google/cellgemma-e4b`** alongside 3D Tumor Microenvironment (TME) simulation, Whole Slide Imaging (WSI), single-cell spatial analysis, and AutoDock Vina protein docking.
 
