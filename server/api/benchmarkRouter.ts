@@ -1,5 +1,5 @@
 import express, { type Request, type Response } from 'express';
-import { requireAuth, hasProjectAccess } from '../auth.js';
+import { canAccessRecord, hasProjectAccess, listAccessibleProjectIds, requireAuth } from '../auth.js';
 import { db, writeAuditLog } from '../db.js';
 import { checkLocalCellGemmaHealth } from '../intelligence/cellGemmaCore.js';
 import {
@@ -65,7 +65,11 @@ benchmarkRouter.get('/benchmarks/runs', requireAuth, (req: Request, res: Respons
     const access = hasProjectAccess(req.user!, projectId, 'read_only');
     if (!access.allowed) return res.status(403).json({ error: access.reason || 'Access denied.' });
   }
-  const runs = listBenchmarkRuns(projectId, 30);
+  const runs = listBenchmarkRuns(projectId, 30, {
+    userId: req.user!.id,
+    accessibleProjectIds: listAccessibleProjectIds(req.user),
+    isAdmin: req.user!.role === 'administrator',
+  });
   res.json({ runs });
 });
 
@@ -232,10 +236,8 @@ benchmarkRouter.post('/benchmarks/run', requireAuth, async (req: Request, res: R
 benchmarkRouter.get('/benchmarks/runs/:id/export', requireAuth, (req: Request, res: Response) => {
   const run = getBenchmarkRunById(String(req.params.id || ''));
   if (!run) return res.status(404).json({ error: 'Benchmark run not found.' });
-  if (run.project_id) {
-    const access = hasProjectAccess(req.user!, run.project_id, 'read_only');
-    if (!access.allowed) return res.status(403).json({ error: access.reason || 'Access denied.' });
-  }
+  const access = canAccessRecord(req.user, run, 'read_only');
+  if (!access.allowed) return res.status(403).json({ error: access.reason || 'Access denied.' });
 
   const fmt = String(req.query.format || 'markdown').toLowerCase();
   const safeId = run.id.replace(/[^a-zA-Z0-9_-]/g, '');

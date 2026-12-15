@@ -1,5 +1,5 @@
 import express, { type Request, type Response } from 'express';
-import { hasProjectAccess, optionalAuth, requireAuth } from '../auth.js';
+import { canAccessRecord, hasProjectAccess, listAccessibleProjectIds, requireAuth } from '../auth.js';
 import { db, newId, writeAuditLog } from '../db.js';
 import {
   buildAndExportBenchlingProtocol,
@@ -14,7 +14,7 @@ export const limsSignoffRouter = express.Router();
 
 // --- 21 CFR Part 11 Cryptographic E-Sign-Off ---
 
-limsSignoffRouter.get('/signoff', optionalAuth, (req: Request, res: Response) => {
+limsSignoffRouter.get('/signoff', requireAuth, (req: Request, res: Response) => {
   const projectId = typeof req.query.projectId === 'string' ? req.query.projectId.trim() : undefined;
   const entityType = typeof req.query.entityType === 'string' ? req.query.entityType.trim() : undefined;
   const entityId = typeof req.query.entityId === 'string' ? req.query.entityId.trim() : undefined;
@@ -24,11 +24,16 @@ limsSignoffRouter.get('/signoff', optionalAuth, (req: Request, res: Response) =>
     if (!access.allowed) {
       return res.status(403).json({ error: access.reason || 'Access denied to project signatures.' });
     }
-  } else if (!req.user) {
-    return res.json({ signatures: [] });
   }
 
-  const signatures = listElectronicSignatures({ projectId, entityType, entityId });
+  const signatures = listElectronicSignatures({
+    projectId,
+    entityType,
+    entityId,
+    signerUserId: req.user!.id,
+    accessibleProjectIds: listAccessibleProjectIds(req.user),
+    isAdmin: req.user!.role === 'administrator',
+  });
   res.json({ signatures });
 });
 
@@ -82,12 +87,23 @@ limsSignoffRouter.get('/signoff/:id/verify', requireAuth, (req: Request, res: Re
   if (!verification.record) {
     return res.status(404).json({ error: 'Electronic signature record not found.' });
   }
+  const access = canAccessRecord(
+    req.user,
+    {
+      project_id: verification.record.project_id,
+      user_id: verification.record.signer_user_id,
+    },
+    'read_only'
+  );
+  if (!access.allowed) {
+    return res.status(403).json({ error: access.reason || 'Access denied to this electronic signature.' });
+  }
   res.json(verification);
 });
 
 // --- Wet-Lab LIMS / OMERO / DICOMweb / Benchling ELN ---
 
-limsSignoffRouter.get('/lims/connections', optionalAuth, (req: Request, res: Response) => {
+limsSignoffRouter.get('/lims/connections', requireAuth, (req: Request, res: Response) => {
   const projectId = typeof req.query.projectId === 'string' ? req.query.projectId.trim() : '';
   const benchlingConfigured = Boolean(process.env.BENCHLING_TENANT_URL && process.env.BENCHLING_API_KEY);
 
@@ -102,10 +118,9 @@ limsSignoffRouter.get('/lims/connections', optionalAuth, (req: Request, res: Res
     return res.json({ connections: rows, benchlingConfigured });
   }
 
-  if (!req.user) return res.json({ connections: [], benchlingConfigured });
   const rows = db
     .prepare('SELECT * FROM lims_connections WHERE user_id = ? ORDER BY created_at DESC')
-    .all(req.user.id);
+    .all(req.user!.id);
   res.json({ connections: rows, benchlingConfigured });
 });
 

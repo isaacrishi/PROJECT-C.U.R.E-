@@ -219,24 +219,36 @@ export function listElectronicSignatures(filters: {
   projectId?: string | null;
   entityType?: string | null;
   entityId?: string | null;
+  signerUserId?: string | null;
+  accessibleProjectIds?: string[] | null;
+  isAdmin?: boolean;
 }): ElectronicSignatureRecord[] {
+  const clauses: string[] = [];
+  const params: unknown[] = [];
+
   if (filters.entityType && filters.entityId) {
-    return db
-      .prepare(
-        'SELECT * FROM electronic_signatures WHERE entity_type = ? AND entity_id = ? ORDER BY signed_at DESC LIMIT 50'
-      )
-      .all(filters.entityType, filters.entityId) as ElectronicSignatureRecord[];
+    clauses.push('entity_type = ? AND entity_id = ?');
+    params.push(filters.entityType, filters.entityId);
   }
   if (filters.projectId) {
-    return db
-      .prepare(
-        'SELECT * FROM electronic_signatures WHERE project_id = ? ORDER BY signed_at DESC LIMIT 50'
-      )
-      .all(filters.projectId) as ElectronicSignatureRecord[];
+    clauses.push('project_id = ?');
+    params.push(filters.projectId);
+  } else if (!filters.isAdmin && filters.signerUserId) {
+    const projIds = filters.accessibleProjectIds ?? [];
+    if (projIds.length > 0) {
+      const ph = projIds.map(() => '?').join(',');
+      clauses.push(`(project_id IN (${ph}) OR (project_id IS NULL AND signer_user_id = ?))`);
+      params.push(...projIds, filters.signerUserId);
+    } else {
+      clauses.push('(project_id IS NULL AND signer_user_id = ?)');
+      params.push(filters.signerUserId);
+    }
   }
+
+  const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
   return db
-    .prepare('SELECT * FROM electronic_signatures ORDER BY signed_at DESC LIMIT 50')
-    .all() as ElectronicSignatureRecord[];
+    .prepare(`SELECT * FROM electronic_signatures ${where} ORDER BY signed_at DESC LIMIT 50`)
+    .all(...params) as ElectronicSignatureRecord[];
 }
 
 export function registerLimsConnection(params: {

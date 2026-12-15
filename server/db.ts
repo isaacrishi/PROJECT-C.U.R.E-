@@ -16,11 +16,24 @@ fs.mkdirSync(path.join(uploadDir, 'pathology'), { recursive: true });
 export const UPLOAD_DIR = uploadDir;
 export const DB_PATH = dbPath;
 
+/**
+ * Active SQLite database and uploaded files are stored as standard filesystem files.
+ * Active storage confidentiality relies on OS/disk-level full-disk encryption
+ * (e.g., macOS FileVault, Windows BitLocker, Linux LUKS) rather than application-level
+ * database encryption.
+ */
 export const db = new Database(dbPath);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 export const dbAdapter = new SqliteAdapter(db);
 export let appliedMigrations: MigrationRecord[] = [];
+
+export const DEMO_SEED_USER_IDS = new Set(['usr_pi_default', 'usr_reviewer_default']);
+export const DEMO_SEED_EMAILS = new Set(['pi@cure.local', 'reviewer@cure.local']);
+
+export function isDemoModeEnabled(): boolean {
+  return String(process.env.DEMO_MODE || '').trim().toLowerCase() === 'true';
+}
 
 export function initDatabase() {
   db.exec(`
@@ -38,7 +51,7 @@ export function initDatabase() {
       email TEXT NOT NULL UNIQUE,
       name TEXT NOT NULL,
       password_hash TEXT NOT NULL,
-      role TEXT NOT NULL DEFAULT 'researcher' CHECK(role IN ('administrator','principal_investigator','researcher','reviewer','read_only')),
+      role TEXT NOT NULL DEFAULT 'read_only' CHECK(role IN ('administrator','principal_investigator','researcher','reviewer','read_only')),
       title TEXT DEFAULT 'Biomedical Researcher',
       institution TEXT DEFAULT 'CURE Research Consortium',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -527,14 +540,12 @@ export function initDatabase() {
     );
   }
 
-  const userCount = (db.prepare('SELECT COUNT(*) as c FROM users').get() as { c: number }).c;
-  if (userCount === 0) {
-    // Create local PI account and a secondary reviewer account for RBAC verification;
-    // zero projects/datasets/hypotheses are created so dashboard starts genuinely at zero.
+  // Seed default demo accounts ONLY when DEMO_MODE=true is explicitly enabled.
+  if (isDemoModeEnabled()) {
     const piHash = bcrypt.hashSync('cure-pi-local', 10);
     const revHash = bcrypt.hashSync('cure-reviewer-local', 10);
     db.prepare(
-      'INSERT INTO users (id, org_id, email, name, password_hash, role, title, institution) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+      'INSERT OR IGNORE INTO users (id, org_id, email, name, password_hash, role, title, institution) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(
       'usr_pi_default',
       'org_cure_default',
@@ -546,7 +557,7 @@ export function initDatabase() {
       'CURE Computational Oncology Lab'
     );
     db.prepare(
-      'INSERT INTO users (id, org_id, email, name, password_hash, role, title, institution) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+      'INSERT OR IGNORE INTO users (id, org_id, email, name, password_hash, role, title, institution) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(
       'usr_reviewer_default',
       'org_cure_default',
@@ -583,7 +594,7 @@ export function initDatabase() {
         healthyPreservationPct: 100,
         calibrationNote: 'Initial baseline prior to autonomous calibration iterations',
       }),
-      'usr_pi_default'
+      null
     );
   } else {
     db.prepare("UPDATE model_versions SET version_tag = 'baseline' WHERE version_tag = 'v1.0.0-baseline'").run();

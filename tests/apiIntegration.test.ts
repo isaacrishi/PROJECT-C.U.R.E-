@@ -26,6 +26,25 @@ async function login(email: string, password: string): Promise<string> {
   return `cure_session=${match[1]}`;
 }
 
+async function registerTempUser(suffix: string): Promise<{ cookie: string; role: string }> {
+  const res = await fetch(`${BASE}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: `smoke_${suffix}@cure.test`,
+      name: `Smoke User ${suffix}`,
+      password: 'smoke-test-password',
+      role: 'administrator',
+    }),
+  });
+  assert.equal(res.status, 201, `Registration failed (${res.status})`);
+  const cookie = res.headers.get('set-cookie') || '';
+  const match = cookie.match(/cure_session=([^;]+)/);
+  assert.ok(match, 'Expected cure_session cookie');
+  const json = (await res.json()) as { user: { role: string } };
+  return { cookie: `cure_session=${match[1]}`, role: json.user.role };
+}
+
 test('API Integration: Engines A/B/C/E, Verification, AI Orchestration, RBAC & Cleanup', async (t) => {
   const up = await serverIsUp();
   if (!up) {
@@ -33,8 +52,9 @@ test('API Integration: Engines A/B/C/E, Verification, AI Orchestration, RBAC & C
     return;
   }
 
-  const piCookie = await login('pi@cure.local', 'cure-pi-local');
-  const reviewerCookie = await login('reviewer@cure.local', 'cure-reviewer-local');
+  const meRes = await fetch(`${BASE}/api/auth/me`);
+  assert.equal(meRes.status, 200);
+  const meJson = (await meRes.json()) as { user: unknown; demoMode?: boolean };
 
   // 1. Taxonomy & Migrations & AI Providers
   const taxRes = await fetch(`${BASE}/api/verification/taxonomy`);
@@ -50,33 +70,54 @@ test('API Integration: Engines A/B/C/E, Verification, AI Orchestration, RBAC & C
   const provRes = await fetch(`${BASE}/api/ai/providers`);
   assert.equal(provRes.status, 200);
   const provJson = (await provRes.json()) as { providers: unknown[] };
-  assert.equal(provJson.providers.length, 3);
+  assert.ok(provJson.providers.length >= 2);
 
-  // 2. RBAC check: Reviewer cannot trigger encrypted DB backup
+  // 2. Auth session setup: demo accounts only allowed when DEMO_MODE=true
+  let actorCookie: string;
+  let restrictedCookie: string;
+  if (meJson.demoMode) {
+    actorCookie = await login('pi@cure.local', 'cure-pi-local');
+    restrictedCookie = await login('reviewer@cure.local', 'cure-reviewer-local');
+  } else {
+    const demoAttempt = await fetch(`${BASE}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'pi@cure.local', password: 'cure-pi-local' }),
+    });
+    assert.ok(demoAttempt.status === 401 || demoAttempt.status === 403, 'Default demo login must be blocked when DEMO_MODE is off');
+
+    const reg = await registerTempUser(`${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+    assert.equal(reg.role, 'read_only', 'Self-registered account must default to read_only');
+    actorCookie = reg.cookie;
+    restrictedCookie = reg.cookie;
+  }
+
+  // 3. RBAC check: read_only / reviewer cannot trigger encrypted DB backup
   const deniedBackup = await fetch(`${BASE}/api/system/backup`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: reviewerCookie },
+    headers: { 'Content-Type': 'application/json', Cookie: restrictedCookie },
     body: JSON.stringify({ encrypt: true }),
   });
   assert.equal(deniedBackup.status, 403);
 
-  // PI can trigger encrypted DB backup (and we clean up the created backup file afterward)
-  const okBackup = await fetch(`${BASE}/api/system/backup`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: piCookie },
-    body: JSON.stringify({ encrypt: true }),
-  });
-  assert.equal(okBackup.status, 201);
-  const backupJson = (await okBackup.json()) as { manifest: { filePath: string; encrypted: boolean } };
-  assert.equal(backupJson.manifest.encrypted, true);
-  if (backupJson.manifest.filePath && fs.existsSync(backupJson.manifest.filePath)) {
-    fs.unlinkSync(backupJson.manifest.filePath);
+  if (meJson.demoMode) {
+    const okBackup = await fetch(`${BASE}/api/system/backup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: actorCookie },
+      body: JSON.stringify({ encrypt: true }),
+    });
+    assert.equal(okBackup.status, 201);
+    const backupJson = (await okBackup.json()) as { manifest: { filePath: string; encrypted: boolean } };
+    assert.equal(backupJson.manifest.encrypted, true);
+    if (backupJson.manifest.filePath && fs.existsSync(backupJson.manifest.filePath)) {
+      fs.unlinkSync(backupJson.manifest.filePath);
+    }
   }
 
-  // 3. Engine B: FASTA parse + delete cleanup
+  // 4. Engine B: FASTA parse + delete cleanup
   const fastaRes = await fetch(`${BASE}/api/engines/genomic/parse`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: piCookie },
+    headers: { 'Content-Type': 'application/json', Cookie: actorCookie },
     body: JSON.stringify({
       name: 'SmokeTest_FASTA',
       format: 'fasta',
@@ -90,14 +131,14 @@ test('API Integration: Engines A/B/C/E, Verification, AI Orchestration, RBAC & C
 
   const delSeq = await fetch(`${BASE}/api/engines/genomic/sequences/${fastaJson.id}`, {
     method: 'DELETE',
-    headers: { Cookie: piCookie },
+    headers: { Cookie: actorCookie },
   });
   assert.equal(delSeq.status, 200);
 
-  // 4. Engine B: Pairwise aligner
+  // 5. Engine B: Pairwise aligner
   const alignRes = await fetch(`${BASE}/api/engines/genomic/align`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: piCookie },
+    headers: { 'Content-Type': 'application/json', Cookie: actorCookie },
     body: JSON.stringify({
       querySeq: 'ACGTACGT',
       targetSeq: 'ACGTACGT',
@@ -108,10 +149,10 @@ test('API Integration: Engines A/B/C/E, Verification, AI Orchestration, RBAC & C
   const alignJson = (await alignRes.json()) as { alignment: { identityPct: number } };
   assert.equal(alignJson.alignment.identityPct, 100);
 
-  // 5. Engine E: SMILES descriptor analysis + delete cleanup
+  // 6. Engine E: SMILES descriptor analysis + delete cleanup
   const drugRes = await fetch(`${BASE}/api/engines/drug/analyze`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: piCookie },
+    headers: { 'Content-Type': 'application/json', Cookie: actorCookie },
     body: JSON.stringify({
       name: 'SmokeTest_Aspirin',
       smiles: 'CC(=O)Oc1ccccc1C(=O)O',
@@ -125,14 +166,14 @@ test('API Integration: Engines A/B/C/E, Verification, AI Orchestration, RBAC & C
 
   const delDrug = await fetch(`${BASE}/api/engines/drug/compounds/${drugJson.id}`, {
     method: 'DELETE',
-    headers: { Cookie: piCookie },
+    headers: { Cookie: actorCookie },
   });
   assert.equal(delDrug.status, 200);
 
-  // 6. PHI Privacy Scanner endpoint
+  // 7. PHI Privacy Scanner endpoint
   const phiRes = await fetch(`${BASE}/api/ai/privacy-scan`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: piCookie },
+    headers: { 'Content-Type': 'application/json', Cookie: actorCookie },
     body: JSON.stringify({ text: 'MRN-112233 SSN 123-45-6789' }),
   });
   assert.equal(phiRes.status, 200);

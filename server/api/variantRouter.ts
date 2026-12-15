@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import express, { type Request, type Response } from 'express';
-import { hasProjectAccess, optionalAuth, requireAuth } from '../auth.js';
+import { hasProjectAccess, requireAuth } from '../auth.js';
 import { db, newId, writeAuditLog } from '../db.js';
 import {
   SAMPLE_NSCLC_VCF,
@@ -17,7 +17,7 @@ variantRouter.get('/variants/sample-vcf', (_req: Request, res: Response) => {
   });
 });
 
-variantRouter.get('/variants/analyses', optionalAuth, (req: Request, res: Response) => {
+variantRouter.get('/variants/analyses', requireAuth, (req: Request, res: Response) => {
   const projectId = typeof req.query.projectId === 'string' ? req.query.projectId.trim() : '';
   if (projectId) {
     const access = hasProjectAccess(req.user, projectId, 'read_only');

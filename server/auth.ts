@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
-import { db } from './db.js';
+import { db, DEMO_SEED_EMAILS, DEMO_SEED_USER_IDS, isDemoModeEnabled } from './db.js';
 import { getOrCreateLocalKey } from './security/crypto.js';
 
 export type CureRole =
@@ -92,7 +92,14 @@ export function extractUserFromTokenOrCookie(cookieHeader?: string, authHeader?:
   const user = db
     .prepare('SELECT id, org_id, email, name, role, title, institution FROM users WHERE id = ?')
     .get(uid) as AuthUser | undefined;
-  return user ?? null;
+  if (!user) return null;
+  if (
+    !isDemoModeEnabled() &&
+    (DEMO_SEED_USER_IDS.has(user.id) || DEMO_SEED_EMAILS.has(user.email.toLowerCase()))
+  ) {
+    return null;
+  }
+  return user;
 }
 
 export function extractUserFromRequest(req: Request): AuthUser | null {
@@ -132,10 +139,7 @@ export function hasProjectAccess(
   }
 
   if (!user) {
-    if (project.visibility === 'public_read' && minRole === 'read_only') {
-      return { allowed: true, effectiveRole: 'read_only' };
-    }
-    return { allowed: false, reason: 'Authentication required to access restricted project information.' };
+    return { allowed: false, reason: 'Authentication required to access project information.' };
   }
 
   if (user.role === 'administrator') {
@@ -175,4 +179,45 @@ export function hasProjectAccess(
     allowed: false,
     reason: 'Access denied: you are not a member of this restricted research project.',
   };
+}
+
+export function listAccessibleProjectIds(user: AuthUser | null | undefined): string[] {
+  if (!user) return [];
+  if (user.role === 'administrator') {
+    return (db.prepare('SELECT id FROM research_projects').all() as Array<{ id: string }>).map((r) => r.id);
+  }
+  const rows = db
+    .prepare(
+      `SELECT DISTINCT p.id FROM research_projects p
+       LEFT JOIN project_members pm ON pm.project_id = p.id
+       WHERE p.owner_id = ?
+          OR pm.user_id = ?
+          OR (p.visibility = 'organisation' AND p.org_id = ?)
+          OR p.visibility = 'public_read'`
+    )
+    .all(user.id, user.id, user.org_id) as Array<{ id: string }>;
+  return rows.map((r) => r.id);
+}
+
+export function canAccessRecord(
+  user: AuthUser | null | undefined,
+  record: { project_id?: string | null; user_id?: string | null },
+  minRole: CureRole = 'read_only'
+): { allowed: boolean; status?: 401 | 403; reason?: string } {
+  if (!user) {
+    return { allowed: false, status: 401, reason: 'Authentication required.' };
+  }
+  if (record.project_id) {
+    const access = hasProjectAccess(user, record.project_id, minRole);
+    return access.allowed
+      ? { allowed: true }
+      : { allowed: false, status: 403, reason: access.reason || 'Access denied to project record.' };
+  }
+  if (user.role === 'administrator') {
+    return { allowed: true };
+  }
+  if (record.user_id && record.user_id === user.id) {
+    return { allowed: true };
+  }
+  return { allowed: false, status: 403, reason: 'Forbidden: record belongs to another user.' };
 }

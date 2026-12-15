@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { db, writeAuditLog } from '../db.js';
-import { hasProjectAccess, optionalAuth, requireAuth } from '../auth.js';
+import { canAccessRecord, hasProjectAccess, optionalAuth, requireAuth } from '../auth.js';
 import {
   CellGemmaServiceError,
   checkLocalCellGemmaHealth,
@@ -71,6 +71,18 @@ async function handlePathologyOrCellularAnalysis(req: any, res: any) {
 
     const operation = parseOperation(body.operation);
     const imageId = typeof body.imageId === 'string' && body.imageId.trim() ? body.imageId.trim() : null;
+    if (imageId) {
+      const imgRow = db
+        .prepare('SELECT id, project_id, user_id FROM pathology_images WHERE id = ?')
+        .get(imageId) as { id: string; project_id: string | null; user_id: string } | undefined;
+      if (!imgRow) {
+        return res.status(404).json({ error: 'Referenced pathology slide not found.' });
+      }
+      const imgAccess = canAccessRecord(req.user, imgRow, 'researcher');
+      if (!imgAccess.allowed) {
+        return res.status(403).json({ error: imgAccess.reason || 'Access denied to referenced pathology slide.' });
+      }
+    }
     const cellLine = typeof body.cellLine === 'string' ? body.cellLine.trim() : undefined;
     const tissueOrigin = typeof body.tissueOrigin === 'string' ? body.tissueOrigin.trim() : undefined;
     const stainType = typeof body.stainType === 'string' ? body.stainType.trim() : undefined;
@@ -144,6 +156,14 @@ cellGemmaRouter.get('/cellgemma/pathology/reports', requireAuth, (req, res) => {
   if (projectId) {
     const access = hasProjectAccess(req.user, projectId, 'read_only');
     if (!access.allowed) return res.status(403).json({ error: access.reason });
+  }
+  if (imageId) {
+    const imgRow = db
+      .prepare('SELECT id, project_id, user_id FROM pathology_images WHERE id = ?')
+      .get(imageId) as { id: string; project_id: string | null; user_id: string } | undefined;
+    if (!imgRow) return res.status(404).json({ error: 'Pathology slide not found.' });
+    const imgAccess = canAccessRecord(req.user, imgRow, 'read_only');
+    if (!imgAccess.allowed) return res.status(403).json({ error: imgAccess.reason || 'Access denied.' });
   }
 
   const rows = imageId

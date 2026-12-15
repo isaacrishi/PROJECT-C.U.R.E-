@@ -36,7 +36,8 @@
 │  • SQLite WAL Mode + Transactional schema_migrations                     │
 │  • PostgreSQL-Ready RelationalDatabaseAdapter Interface                  │
 │  • Immutable SHA-256 dataset_versions & analysis_provenance Ledger       │
-│  • AES-256-GCM Encrypted Backups (VACUUM INTO) & 0600 Local Key Storage  │
+│  • Active Storage: Local SQLite/Files (OS/Disk-Level Encryption)         │
+│  • Exported Backups: Optional AES-256-GCM Snapshots (VACUUM INTO)        │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 

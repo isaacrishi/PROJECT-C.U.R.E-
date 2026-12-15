@@ -188,16 +188,27 @@ aiRouter.post('/ai/interpret-cellgemma', optionalAuth, async (req, res) => {
   }
 });
 
-aiRouter.get('/ai/usage', optionalAuth, (_req, res) => {
+aiRouter.get('/ai/usage', requireAuth, (req, res) => {
   const usage = getDailyTokenUsage();
-  const recent = db
-    .prepare(
-      `SELECT id, provider, model, operation, tokens_used, latency_ms, phi_redactions_count, status, error_message, created_at
-       FROM ai_usage_logs
-       ORDER BY created_at DESC
-       LIMIT 30`
-    )
-    .all();
+  const recent =
+    req.user!.role === 'administrator'
+      ? db
+          .prepare(
+            `SELECT id, provider, model, operation, tokens_used, latency_ms, phi_redactions_count, status, error_message, created_at
+             FROM ai_usage_logs
+             ORDER BY created_at DESC
+             LIMIT 30`
+          )
+          .all()
+      : db
+          .prepare(
+            `SELECT id, provider, model, operation, tokens_used, latency_ms, phi_redactions_count, status, error_message, created_at
+             FROM ai_usage_logs
+             WHERE user_id = ?
+             ORDER BY created_at DESC
+             LIMIT 30`
+          )
+          .all(req.user!.id);
   res.json({ usage, recent });
 });
 

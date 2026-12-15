@@ -62,6 +62,12 @@ export const CommandCentre: React.FC<CommandCentreProps> = ({ user, onNavigate, 
   const [error, setError] = useState('');
 
   const load = async () => {
+    if (!user) {
+      setData(null);
+      setError('');
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError('');
     try {

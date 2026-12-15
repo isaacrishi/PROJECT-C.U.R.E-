@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  Copy,
   Cpu,
   Database,
   Download,
@@ -10,9 +12,13 @@ import {
   RefreshCw,
   RotateCw,
   Save,
+  Server,
   Settings,
   ShieldCheck,
   Sparkles,
+  Terminal,
+  UserCheck,
+  Users,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type { CureDesktopInfo, CureDesktopUpdateStatus, User } from '../types';
@@ -22,6 +28,8 @@ import {
   type CellGemmaConnectionStatus,
 } from '../services/cellGemmaService';
 
+type UserRole = User['role'];
+
 interface AuditRow {
   id: string;
   action: string;
@@ -30,6 +38,64 @@ interface AuditRow {
   actor_name: string | null;
   created_at: string;
 }
+
+interface AdminUserRow {
+  id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  title: string;
+  institution: string;
+  created_at: string;
+}
+
+interface AdminUsersResponse {
+  users: AdminUserRow[];
+  summary: {
+    totalUsers: number;
+    pendingApprovalCount: number;
+    administratorCount: number;
+  };
+}
+
+interface SidecarProbeItem {
+  id: 'cellgemma' | 'openslide_wsi' | 'dl_seg' | 'vina_docking' | 'anndata';
+  name: string;
+  description: string;
+  port: number;
+  url: string;
+  healthPath: string;
+  dockerService: string;
+  profile: 'core' | 'gpu';
+  online: boolean;
+  ready: boolean;
+  latencyMs: number;
+  detail: string;
+  capabilities: string[];
+  launchCommand: string;
+}
+
+interface SidecarsStatusResponse {
+  checkedAt: string;
+  summary: { onlineCount: number; readyCount: number; totalCount: number };
+  orchestration: {
+    dockerCoreUp: string;
+    dockerAllUp: string;
+    dockerDown: string;
+    condaSetup: string;
+    condaUp: string;
+    scriptStatus: string;
+  };
+  sidecars: SidecarProbeItem[];
+}
+
+const ROLE_OPTIONS: Array<{ value: UserRole; label: string }> = [
+  { value: 'read_only', label: 'Read-Only Collaborator (Pending)' },
+  { value: 'reviewer', label: 'Reviewer' },
+  { value: 'researcher', label: 'Researcher' },
+  { value: 'principal_investigator', label: 'Principal Investigator' },
+  { value: 'administrator', label: 'Administrator' },
+];
 
 interface SettingsModuleProps {
   user: User | null;
@@ -78,8 +144,18 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [testingCellGemma, setTestingCellGemma] = useState(false);
   const [cgQuickDetail, setCgQuickDetail] = useState('');
+  const [sidecarReport, setSidecarReport] = useState<SidecarsStatusResponse | null>(null);
+  const [probingSidecars, setProbingSidecars] = useState(false);
+  const [copiedCmdKey, setCopiedCmdKey] = useState<string | null>(null);
+  const [adminUsers, setAdminUsers] = useState<AdminUserRow[]>([]);
+  const [adminSummary, setAdminSummary] = useState<AdminUsersResponse['summary'] | null>(null);
+  const [pendingRoleDrafts, setPendingRoleDrafts] = useState<Record<string, UserRole>>({});
+  const [loadingAdminUsers, setLoadingAdminUsers] = useState(false);
+  const [savingUserId, setSavingUserId] = useState<string | null>(null);
+  const [adminFeedback, setAdminFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const isDesktop = Boolean(window.cureDesktop?.isDesktop);
+  const isAdmin = user?.role === 'administrator';
 
   useEffect(() => {
     if (!window.cureDesktop?.getDesktopInfo) return;
@@ -109,6 +185,81 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
       setCgQuickDetail(`${res.detail}${res.latencyMs > 0 ? ` (${res.latencyMs} ms)` : ''}`);
     } finally {
       setTestingCellGemma(false);
+    }
+  };
+
+  const probeSidecars = async () => {
+    setProbingSidecars(true);
+    try {
+      const report = await apiFetch<SidecarsStatusResponse>('/api/sidecars/status');
+      setSidecarReport(report);
+    } catch {
+      // Keep prior state if backend unreachable
+    } finally {
+      setProbingSidecars(false);
+    }
+  };
+
+  const copyCommand = async (key: string, command: string) => {
+    try {
+      await navigator.clipboard.writeText(command);
+      setCopiedCmdKey(key);
+      setTimeout(() => setCopiedCmdKey((prev) => (prev === key ? null : prev)), 1800);
+    } catch {
+      // Fallback: ignore if clipboard blocked in iframe
+    }
+  };
+
+  const loadAdminUsers = async () => {
+    if (!user || user.role !== 'administrator') {
+      setAdminUsers([]);
+      setAdminSummary(null);
+      return;
+    }
+    setLoadingAdminUsers(true);
+    try {
+      const res = await apiFetch<AdminUsersResponse>('/api/admin/users');
+      setAdminUsers(res.users);
+      setAdminSummary(res.summary);
+      setPendingRoleDrafts((prev) => {
+        const next: Record<string, UserRole> = {};
+        for (const u of res.users) {
+          next[u.id] = prev[u.id] ?? u.role;
+        }
+        return next;
+      });
+    } catch (err) {
+      setAdminFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to load workstation user roster',
+      });
+    } finally {
+      setLoadingAdminUsers(false);
+    }
+  };
+
+  const handleApproveUserRole = async (target: AdminUserRow, explicitRole?: UserRole) => {
+    const chosenRole = explicitRole ?? pendingRoleDrafts[target.id] ?? target.role;
+    setSavingUserId(target.id);
+    setAdminFeedback(null);
+    try {
+      await apiFetch(`/api/admin/users/${target.id}/role`, {
+        method: 'PATCH',
+        body: JSON.stringify({ role: chosenRole }),
+      });
+      setPendingRoleDrafts((prev) => ({ ...prev, [target.id]: chosenRole }));
+      setAdminFeedback({
+        type: 'ok',
+        text: `Updated ${target.name} (${target.email}) to ${chosenRole.replace('_', ' ')}.`,
+      });
+      await Promise.all([loadAdminUsers(), loadSettings()]);
+    } catch (err) {
+      setAdminFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to update user role',
+      });
+    } finally {
+      setSavingUserId(null);
     }
   };
 
@@ -151,7 +302,14 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
 
   useEffect(() => {
     loadSettings();
-  }, [user?.id]);
+    probeSidecars();
+    if (user?.role === 'administrator') {
+      loadAdminUsers();
+    } else {
+      setAdminUsers([]);
+      setAdminSummary(null);
+    }
+  }, [user?.id, user?.role]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -281,7 +439,7 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
             </div>
             <p className="text-[11px] text-slate-400">
               {isDesktop
-                ? 'Manage local cure.env environment configuration, inspect encrypted SQLite data files, and verify signed GitHub Release updates.'
+                ? 'Manage local cure.env environment configuration, inspect local SQLite data files (protected by OS/disk-level encryption), and verify signed GitHub Release updates.'
                 : 'Standalone Windows (.exe) and macOS (.dmg) desktop builds include one-click cure.env access and automatic electron-updater releases.'}
             </p>
           </div>
@@ -441,6 +599,126 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
           )}
         </div>
       )}
+
+      {/* Packaged Local Sidecar Runtime (Docker Compose & Conda/Mamba) */}
+      <section className="border border-slate-800/90 bg-[#0D131F] rounded-md p-5 space-y-4 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2 font-semibold text-slate-100">
+              <Server className="w-4 h-4 text-cyan-400" />
+              <span>Packaged Local Sidecar Runtime (Docker &amp; Conda)</span>
+              <span className="px-2 py-0.5 rounded border border-slate-700 bg-[#070B12] font-mono text-[10px] text-cyan-300">
+                {sidecarReport
+                  ? `${sidecarReport.summary.onlineCount}/${sidecarReport.summary.totalCount} Online · ${sidecarReport.summary.readyCount} Ready`
+                  : 'Probing 5 Local Sidecars...'}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              One-command local orchestration for CellGemma (:8000), OpenSlide WSI (:8001), DL Nuclear Segmentation (:8002), AutoDock Vina (:8003), and AnnData (.h5ad) (:8004) bound strictly to <span className="font-mono text-slate-300">127.0.0.1</span>.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={probeSidecars}
+            disabled={probingSidecars}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-700 hover:border-cyan-500 text-slate-200 rounded text-[11px] disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 text-cyan-400 ${probingSidecars ? 'animate-spin' : ''}`} />
+            {probingSidecars ? 'Probing...' : 'Probe All Sidecars'}
+          </button>
+        </div>
+
+        {/* Live 5-Sidecar Status Grid */}
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3">
+          {(sidecarReport?.sidecars || []).map((sc) => (
+            <div
+              key={sc.id}
+              className="p-3 rounded border border-slate-800 bg-[#070B12] flex flex-col justify-between gap-2"
+            >
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-200 text-[11.5px] leading-tight">{sc.name}</span>
+                  <span
+                    className={`shrink-0 px-1.5 py-0.5 rounded border font-mono text-[9.5px] uppercase ${
+                      sc.ready
+                        ? 'border-emerald-800/80 bg-emerald-950/40 text-emerald-300'
+                        : sc.online
+                          ? 'border-cyan-800/80 bg-cyan-950/40 text-cyan-300'
+                          : 'border-slate-700 bg-slate-900 text-slate-400'
+                    }`}
+                  >
+                    {sc.ready ? 'Ready' : sc.online ? 'Online' : 'Offline'}
+                  </span>
+                </div>
+                <div className="font-mono text-[10px] text-slate-500">
+                  :{sc.port} · {sc.profile === 'gpu' ? 'GPU / All Profile' : 'Core Profile'}
+                  {sc.online ? ` · ${sc.latencyMs}ms` : ''}
+                </div>
+                <p className="text-[10.5px] text-slate-400 leading-snug">{sc.detail}</p>
+              </div>
+              <div className="font-mono text-[9.5px] text-slate-500 truncate" title={sc.url + sc.healthPath}>
+                {sc.url}{sc.healthPath}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Copyable One-Command Docker & Conda Launchers */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-1">
+          {[
+            {
+              key: 'docker-core',
+              label: 'Docker Compose — Core CPU Sidecars (OpenSlide, Vina, AnnData)',
+              cmd: 'npm run sidecars:up',
+              detail: sidecarReport?.orchestration.dockerCoreUp || 'docker compose -f docker-compose.sidecars.yml up -d --build',
+            },
+            {
+              key: 'docker-all',
+              label: 'Docker Compose — Full Suite (+ CellGemma & DL Nuclear Seg)',
+              cmd: 'npm run sidecars:up:all',
+              detail: sidecarReport?.orchestration.dockerAllUp || 'docker compose -f docker-compose.sidecars.yml --profile gpu up -d --build',
+            },
+            {
+              key: 'conda-setup',
+              label: 'Conda / Mamba — One-Time Environment Provisioning',
+              cmd: './scripts/sidecars.sh conda-setup',
+              detail: 'Creates cure-sidecars env from environment.sidecars.yml',
+            },
+            {
+              key: 'conda-up',
+              label: 'Conda / Mamba — Launch Local Sidecars Without Docker',
+              cmd: 'npm run sidecars:conda',
+              detail: 'Starts local uvicorn sidecars on 127.0.0.1:8000–8004',
+            },
+          ].map((item) => (
+            <div key={item.key} className="p-2.5 rounded border border-slate-800/90 bg-[#070B12] space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-[11px] font-medium text-slate-300">
+                  <Terminal className="w-3 h-3 text-cyan-400 shrink-0" />
+                  {item.label}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => copyCommand(item.key, item.cmd)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-mono border border-slate-700 hover:border-cyan-500 rounded text-slate-300"
+                >
+                  {copiedCmdKey === item.key ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-400" /> Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3 text-slate-400" /> Copy
+                    </>
+                  )}
+                </button>
+              </div>
+              <div className="font-mono text-[11px] text-cyan-300 select-all">{item.cmd}</div>
+              <div className="font-mono text-[10px] text-slate-500 truncate">{item.detail}</div>
+            </div>
+          ))}
+        </div>
+      </section>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <form onSubmit={handleSave} className="border border-slate-800/90 bg-[#0D131F] rounded-md p-5 space-y-4 text-xs">
@@ -630,6 +908,13 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
             </div>
           </div>
 
+          <div className="p-3 bg-[#070B12] border border-slate-800 rounded text-[11px] text-slate-300 leading-relaxed">
+            <span className="font-mono text-cyan-300">Active Storage Encryption:</span> Active SQLite database files and
+            uploaded files are stored on the local filesystem and rely on OS/disk-level encryption (e.g., FileVault,
+            BitLocker, LUKS) rather than application-level database encryption. Optional application-level AES-256-GCM
+            encryption applies only to exported backup snapshots below.
+          </div>
+
           <div className="space-y-2">
             <button
               type="button"
@@ -673,11 +958,193 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
 
           <ul className="space-y-1.5 text-slate-400 list-disc list-inside leading-relaxed pt-2 border-t border-slate-800 text-[11px]">
             <li>Uploaded datasets are NOT used to train external AI models.</li>
-            <li>Authentication, RBAC, encryption, and audit logs do NOT constitute HIPAA, GDPR, or FDA certification.</li>
+            <li>Authentication, RBAC, OS/disk-level storage encryption, encrypted backup exports, and audit logs do NOT constitute HIPAA, GDPR, or FDA certification.</li>
             <li>Project C.U.R.E. is strictly a research intelligence workstation, not a medical device.</li>
           </ul>
         </section>
       </div>
+
+      {/* Non-Admin Read-Only Account Notice */}
+      {user && user.role === 'read_only' && (
+        <div className="p-4 border border-amber-800/70 bg-amber-950/20 rounded-md text-xs text-amber-200 flex items-start gap-2.5">
+          <UserCheck className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <div className="font-semibold text-amber-100">Read-Only Collaborator Access Pending Role Approval</div>
+            <p className="text-[11px] text-amber-200/80 leading-relaxed">
+              Your self-registered account is currently scoped to read-only access. Ask a workstation Administrator to
+              approve and promote your account to Researcher, Reviewer, or Principal Investigator in this Settings panel.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Role-Approval & User Governance Panel */}
+      {isAdmin && (
+        <section className="border border-cyan-900/70 bg-[#0D131F] rounded-md p-5 space-y-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-2 font-semibold text-slate-100 uppercase tracking-wider">
+                <Users className="w-4 h-4 text-cyan-400" />
+                <span>Admin Role-Approval &amp; User Governance</span>
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Review newly self-registered collaborators (<span className="font-mono text-amber-300">read_only</span>) and grant workspace roles without direct database access.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {adminSummary && (
+                <div className="flex items-center gap-2 font-mono text-[10.5px]">
+                  <span className="px-2 py-1 rounded border border-slate-800 bg-[#070B12] text-slate-300">
+                    Total: {adminSummary.totalUsers}
+                  </span>
+                  <span
+                    className={`px-2 py-1 rounded border ${
+                      adminSummary.pendingApprovalCount > 0
+                        ? 'border-amber-800/80 bg-amber-950/35 text-amber-300'
+                        : 'border-slate-800 bg-[#070B12] text-slate-400'
+                    }`}
+                  >
+                    Pending Approval: {adminSummary.pendingApprovalCount}
+                  </span>
+                  <span className="px-2 py-1 rounded border border-cyan-900/70 bg-cyan-950/30 text-cyan-300">
+                    Admins: {adminSummary.administratorCount}
+                  </span>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={loadAdminUsers}
+                disabled={loadingAdminUsers}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-700 hover:border-cyan-500 text-slate-200 rounded text-[11px] disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-cyan-400 ${loadingAdminUsers ? 'animate-spin' : ''}`} />
+                Refresh Roster
+              </button>
+            </div>
+          </div>
+
+          {adminFeedback && (
+            <div
+              className={`p-2.5 rounded border text-xs ${
+                adminFeedback.type === 'ok'
+                  ? 'border-emerald-800/70 bg-emerald-950/30 text-emerald-200'
+                  : 'border-rose-800/70 bg-rose-950/30 text-rose-200'
+              }`}
+            >
+              {adminFeedback.text}
+            </div>
+          )}
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-[11.5px]">
+              <thead>
+                <tr className="border-b border-slate-800 text-slate-400 font-mono text-[10.5px] uppercase">
+                  <th className="py-2 pr-3">Account</th>
+                  <th className="py-2 pr-3">Institution</th>
+                  <th className="py-2 pr-3">Current Status</th>
+                  <th className="py-2 pr-3">Assign Role</th>
+                  <th className="py-2 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60">
+                {adminUsers.map((u) => {
+                  const isPending = u.role === 'read_only';
+                  const draftRole = pendingRoleDrafts[u.id] ?? u.role;
+                  const changed = draftRole !== u.role;
+                  const isSelf = u.id === user?.id;
+                  const isLastAdmin =
+                    u.role === 'administrator' && (adminSummary?.administratorCount ?? 0) <= 1;
+
+                  return (
+                    <tr key={u.id} className={isPending ? 'bg-amber-950/10' : ''}>
+                      <td className="py-2.5 pr-3">
+                        <div className="font-medium text-slate-100 flex items-center gap-1.5">
+                          <span>{u.name}</span>
+                          {isSelf && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[9.5px]">
+                              You
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-mono text-[10.5px] text-slate-400">{u.email}</div>
+                      </td>
+                      <td className="py-2.5 pr-3 text-slate-300">
+                        <div>{u.institution || '—'}</div>
+                        <div className="text-[10.5px] text-slate-500">{u.title || 'Researcher'}</div>
+                      </td>
+                      <td className="py-2.5 pr-3">
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded border font-mono text-[10px] ${
+                            isPending
+                              ? 'border-amber-700/80 bg-amber-950/40 text-amber-300'
+                              : u.role === 'administrator'
+                                ? 'border-cyan-700/80 bg-cyan-950/40 text-cyan-300'
+                                : 'border-emerald-800/70 bg-emerald-950/30 text-emerald-300'
+                          }`}
+                        >
+                          {isPending ? 'Pending Approval (read_only)' : u.role}
+                        </span>
+                      </td>
+                      <td className="py-2.5 pr-3">
+                        <select
+                          aria-label={`Assign role for ${u.email}`}
+                          value={draftRole}
+                          disabled={savingUserId === u.id}
+                          onChange={(e) =>
+                            setPendingRoleDrafts((prev) => ({
+                              ...prev,
+                              [u.id]: e.target.value as UserRole,
+                            }))
+                          }
+                          className="px-2.5 py-1.5 bg-[#070B12] border border-slate-700 rounded text-slate-100 text-[11px] font-mono focus:outline-none focus:border-cyan-500"
+                        >
+                          {ROLE_OPTIONS.map((opt) => (
+                            <option
+                              key={opt.value}
+                              value={opt.value}
+                              disabled={isLastAdmin && opt.value !== 'administrator'}
+                            >
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="py-2.5 text-right whitespace-nowrap space-x-2">
+                        {isPending && draftRole === 'read_only' && (
+                          <button
+                            type="button"
+                            disabled={savingUserId === u.id}
+                            onClick={() => handleApproveUserRole(u, 'researcher')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-semibold rounded text-[11px] disabled:opacity-50"
+                          >
+                            <UserCheck className="w-3.5 h-3.5" />
+                            Approve Researcher
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={savingUserId === u.id || !changed}
+                          onClick={() => handleApproveUserRole(u)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-cyan-700 bg-cyan-950/40 hover:bg-cyan-900/50 text-cyan-200 font-medium rounded text-[11px] disabled:opacity-40"
+                        >
+                          {savingUserId === u.id ? 'Saving...' : 'Save Role'}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {adminUsers.length === 0 && !loadingAdminUsers && (
+                  <tr>
+                    <td colSpan={5} className="py-4 text-center text-slate-500 font-mono text-[11px]">
+                      No workstation accounts found.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* Audit Log Viewer */}
       {user && (

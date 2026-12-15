@@ -1,0 +1,102 @@
+# PROJECT C.U.R.E. — Packaged Local Sidecar Runtime (Docker Compose)
+#
+# Quick Start (lightweight CPU sidecars: OpenSlide WSI, AutoDock Vina, AnnData):
+#   docker compose -f docker-compose.sidecars.yml up -d --build
+#
+# Full Stack including GPU/heavyweight ML sidecars (CellGemma + DL Nuclear Segmentation):
+#   docker compose -f docker-compose.sidecars.yml --profile gpu up -d --build
+#
+# All services bind strictly to 127.0.0.1 (local loopback only — zero external exposure).
+
+services:
+  wsi-tile-server:
+    build:
+      context: .
+      dockerfile: sidecars/Dockerfile.sidecars
+      target: wsi
+    container_name: cure-wsi-tile-server
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8001:8001"
+    volumes:
+      - "${CURE_SLIDES_DIR:-./data/uploads}:/slides:ro"
+    environment:
+      WSI_TILE_SIZE: "${WSI_TILE_SIZE:-256}"
+      WSI_TILE_OVERLAP: "${WSI_TILE_OVERLAP:-1}"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8001/wsi/health"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+
+  vina-docking-server:
+    build:
+      context: .
+      dockerfile: sidecars/Dockerfile.sidecars
+      target: vina
+    container_name: cure-vina-docking-server
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8003:8003"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8003/vina/health"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+
+  anndata-bridge:
+    build:
+      context: .
+      dockerfile: sidecars/Dockerfile.sidecars
+      target: anndata
+    container_name: cure-anndata-bridge
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8004:8004"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8004/anndata/health"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+
+  dl-seg-server:
+    profiles: ["gpu", "all"]
+    build:
+      context: .
+      dockerfile: sidecars/Dockerfile.sidecars
+      target: dl_seg
+    container_name: cure-dl-seg-server
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8002:8002"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8002/health"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+
+  cellgemma:
+    profiles: ["gpu", "all"]
+    build:
+      context: .
+      dockerfile: sidecars/Dockerfile.sidecars
+      target: cellgemma
+    container_name: cure-cellgemma-server
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      CELLGEMMA_MODEL_ID: "${CELLGEMMA_MODEL_ID:-google/cellgemma-e4b}"
+      CELLGEMMA_LOAD_IN_4BIT: "${CELLGEMMA_LOAD_IN_4BIT:-0}"
+      HF_TOKEN: "${HF_TOKEN:-}"
+    volumes:
+      - cure_hf_cache:/root/.cache/huggingface
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+volumes:
+  cure_hf_cache:

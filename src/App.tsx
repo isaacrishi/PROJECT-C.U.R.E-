@@ -159,6 +159,8 @@ export default function App() {
       setUser(me.user);
       if (!me.user) {
         setProjects([]);
+        selectProject(null);
+        return;
       }
       const prjRes = await apiFetch<{ projects: ResearchProject[] }>('/api/projects');
       setProjects(prjRes.projects);

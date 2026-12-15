@@ -1,6 +1,6 @@
 import express, { type Request, type Response } from 'express';
 import multer from 'multer';
-import { hasProjectAccess, optionalAuth, requireAuth } from '../auth.js';
+import { canAccessRecord, hasProjectAccess, requireAuth } from '../auth.js';
 import { db, newId, writeAuditLog } from '../db.js';
 import {
   computeRecist11Response,
@@ -65,7 +65,25 @@ caseTimelineRouter.post(
           : null;
 
       let studyRecordId: string | null = null;
+      let effectiveProjectId = projectId;
+      if (effectiveProjectId) {
+        const projAccess = hasProjectAccess(req.user, effectiveProjectId, 'researcher');
+        if (!projAccess.allowed) {
+          return res.status(403).json({ error: projAccess.reason || 'Insufficient project permissions.' });
+        }
+      }
       if (caseId) {
+        const caseRow = db
+          .prepare('SELECT id, user_id, project_id FROM clinical_cases WHERE id = ?')
+          .get(caseId) as { id: string; user_id: string; project_id: string | null } | undefined;
+        if (!caseRow) {
+          return res.status(404).json({ error: 'Case dossier not found.' });
+        }
+        const caseAccess = canAccessRecord(req.user, caseRow, 'researcher');
+        if (!caseAccess.allowed) {
+          return res.status(403).json({ error: caseAccess.reason || 'Insufficient permissions for this case dossier.' });
+        }
+        effectiveProjectId = caseRow.project_id ?? effectiveProjectId;
         studyRecordId = newId('dcm');
         db.prepare(
           `INSERT INTO dicom_studies
@@ -74,7 +92,7 @@ caseTimelineRouter.post(
         ).run(
           studyRecordId,
           caseId,
-          projectId,
+          effectiveProjectId,
           req.user!.id,
           parsed.seriesDescription.slice(0, 120),
           parsed.modality,
@@ -117,7 +135,7 @@ caseTimelineRouter.post(
   }
 );
 
-caseTimelineRouter.get('/cases', optionalAuth, (req: Request, res: Response) => {
+caseTimelineRouter.get('/cases', requireAuth, (req: Request, res: Response) => {
   const projectId = typeof req.query.projectId === 'string' ? req.query.projectId.trim() : '';
 
   let cases: any[] = [];

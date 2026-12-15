@@ -145,7 +145,7 @@ export const DesktopOnboardingModal: React.FC<DesktopOnboardingModalProps> = ({
               </span>
             </div>
             <p className="text-[11px] text-slate-400 leading-relaxed">
-              Your encrypted SQLite database, uploaded datasets, and optional <span className="font-mono text-slate-200">cure.env</span> file live privately on your machine. Open <span className="font-mono text-slate-200">cure.env</span> in your system editor if you want to customize server environment variables, then restart the desktop app.
+              Your local SQLite database (protected by OS/disk-level encryption such as FileVault, BitLocker, or LUKS), uploaded datasets, and optional <span className="font-mono text-slate-200">cure.env</span> file live privately on your machine. Open <span className="font-mono text-slate-200">cure.env</span> in your system editor if you want to customize server environment variables, then restart the desktop app.
             </p>
             {desktopInfo?.userEnvPath && (
               <div className="px-2.5 py-1.5 rounded bg-[#0A0F18] border border-slate-800/80 font-mono text-[10px] text-slate-400 break-all">

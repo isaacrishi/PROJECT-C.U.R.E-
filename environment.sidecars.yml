@@ -1,0 +1,38 @@
+# PROJECT C.U.R.E. — Unified Local Sidecars Conda/Mamba Environment
+#
+# Install:
+#   conda env create -f environment.sidecars.yml
+#   # or faster with mamba:
+#   mamba env create -f environment.sidecars.yml
+#
+# Launch all sidecars natively (macOS Apple Silicon Metal / Linux / Windows WSL):
+#   ./scripts/sidecars.sh conda-up
+#
+# For GPU-accelerated CellGemma + Cellpose/StarDist, also run inside `cure-sidecars`:
+#   pip install torch transformers accelerate huggingface-hub cellpose stardist
+
+name: cure-sidecars
+channels:
+  - conda-forge
+  - defaults
+dependencies:
+  - python=3.11
+  - pip
+  - numpy>=1.26
+  - pillow>=10.3
+  - openslide
+  - openslide-python
+  - rdkit
+  - anndata
+  - scanpy
+  - h5py
+  - fastapi>=0.115
+  - uvicorn>=0.30
+  - pydantic>=2.7
+  - python-multipart>=0.0.9
+  - pip:
+      - vina>=1.2.5
+      - meeko>=0.5.0
+      - transformers>=4.46.0
+      - accelerate>=0.34.0
+      - huggingface-hub>=0.25.0

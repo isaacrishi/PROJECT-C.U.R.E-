@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { db, newId, writeAuditLog } from '../db.js';
-import { requireAuth, optionalAuth, hasProjectAccess } from '../auth.js';
+import { requireAuth, optionalAuth, hasProjectAccess, listAccessibleProjectIds } from '../auth.js';
 import {
   EVIDENCE_LEVEL_TAXONOMY,
   verifyScientificIdentifiers,
@@ -116,17 +116,36 @@ verificationRouter.post('/verification/audit-claim', requireAuth, async (req, re
   }
 });
 
-verificationRouter.get('/verification/audits', optionalAuth, (req, res) => {
+verificationRouter.get('/verification/audits', requireAuth, (req, res) => {
   const projectId = typeof req.query.projectId === 'string' ? req.query.projectId : undefined;
   if (projectId) {
     const access = hasProjectAccess(req.user, projectId, 'read_only');
     if (!access.allowed) return res.status(403).json({ error: access.reason });
   }
-  const rows = projectId
-    ? db
-        .prepare('SELECT * FROM verification_audits WHERE project_id = ? ORDER BY created_at DESC LIMIT 40')
-        .all(projectId)
-    : db.prepare('SELECT * FROM verification_audits ORDER BY created_at DESC LIMIT 40').all();
+  let rows: unknown[];
+  if (projectId) {
+    rows = db
+      .prepare('SELECT * FROM verification_audits WHERE project_id = ? ORDER BY created_at DESC LIMIT 40')
+      .all(projectId);
+  } else if (req.user!.role === 'administrator') {
+    rows = db.prepare('SELECT * FROM verification_audits ORDER BY created_at DESC LIMIT 40').all();
+  } else {
+    const accessibleIds = listAccessibleProjectIds(req.user);
+    if (accessibleIds.length > 0) {
+      const ph = accessibleIds.map(() => '?').join(',');
+      rows = db
+        .prepare(
+          `SELECT * FROM verification_audits
+           WHERE project_id IN (${ph}) OR (project_id IS NULL AND user_id = ?)
+           ORDER BY created_at DESC LIMIT 40`
+        )
+        .all(...accessibleIds, req.user!.id);
+    } else {
+      rows = db
+        .prepare('SELECT * FROM verification_audits WHERE project_id IS NULL AND user_id = ? ORDER BY created_at DESC LIMIT 40')
+        .all(req.user!.id);
+    }
+  }
 
   res.json({
     audits: (rows as Array<Record<string, unknown>>).map((r) => ({
@@ -141,17 +160,36 @@ verificationRouter.get('/verification/audits', optionalAuth, (req, res) => {
   });
 });
 
-verificationRouter.get('/verification/provenance', optionalAuth, (req, res) => {
+verificationRouter.get('/verification/provenance', requireAuth, (req, res) => {
   const projectId = typeof req.query.projectId === 'string' ? req.query.projectId : undefined;
   if (projectId) {
     const access = hasProjectAccess(req.user, projectId, 'read_only');
     if (!access.allowed) return res.status(403).json({ error: access.reason });
   }
-  const rows = projectId
-    ? db
-        .prepare('SELECT * FROM analysis_provenance WHERE project_id = ? ORDER BY executed_at DESC LIMIT 60')
-        .all(projectId)
-    : db.prepare('SELECT * FROM analysis_provenance ORDER BY executed_at DESC LIMIT 60').all();
+  let rows: unknown[];
+  if (projectId) {
+    rows = db
+      .prepare('SELECT * FROM analysis_provenance WHERE project_id = ? ORDER BY executed_at DESC LIMIT 60')
+      .all(projectId);
+  } else if (req.user!.role === 'administrator') {
+    rows = db.prepare('SELECT * FROM analysis_provenance ORDER BY executed_at DESC LIMIT 60').all();
+  } else {
+    const accessibleIds = listAccessibleProjectIds(req.user);
+    if (accessibleIds.length > 0) {
+      const ph = accessibleIds.map(() => '?').join(',');
+      rows = db
+        .prepare(
+          `SELECT * FROM analysis_provenance
+           WHERE project_id IN (${ph}) OR (project_id IS NULL AND user_id = ?)
+           ORDER BY executed_at DESC LIMIT 60`
+        )
+        .all(...accessibleIds, req.user!.id);
+    } else {
+      rows = db
+        .prepare('SELECT * FROM analysis_provenance WHERE project_id IS NULL AND user_id = ? ORDER BY executed_at DESC LIMIT 60')
+        .all(req.user!.id);
+    }
+  }
 
   res.json({
     provenance: (rows as Array<Record<string, unknown>>).map((r) => ({

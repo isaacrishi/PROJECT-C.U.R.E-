@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import http from 'node:http';
 import express, { type Request, type Response } from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -9,14 +10,19 @@ import multer from 'multer';
 import {
   db,
   DB_PATH,
+  DEMO_SEED_EMAILS,
+  DEMO_SEED_USER_IDS,
   initDatabase,
+  isDemoModeEnabled,
   newId,
   UPLOAD_DIR,
   writeAuditLog,
 } from './server/db.js';
 import {
+  canAccessRecord,
   extractUserFromTokenOrCookie,
   hasProjectAccess,
+  listAccessibleProjectIds,
   optionalAuth,
   requireAuth,
   SESSION_COOKIE_NAME,
@@ -64,6 +70,7 @@ import { variantRouter } from './server/api/variantRouter.js';
 import { caseTimelineRouter } from './server/api/caseTimelineRouter.js';
 import { dlSegRouter } from './server/api/dlSegRouter.js';
 import { limsSignoffRouter } from './server/api/limsSignoffRouter.js';
+import { sidecarRouter } from './server/api/sidecarRouter.js';
 import { executeCellGemmaPathologyPipeline } from './server/intelligence/cureCoreOrchestrator.js';
 import { checkLocalCellGemmaHealth } from './server/intelligence/cellGemmaCore.js';
 import { sha256File } from './server/security/crypto.js';
@@ -193,33 +200,123 @@ function getSetting(key: string, fallback: string): string {
   return row ? row.value : fallback;
 }
 
-function listAccessibleProjectIds(user: Request['user']): string[] {
-  if (!user) {
-    return (
-      db.prepare("SELECT id FROM research_projects WHERE visibility = 'public_read'").all() as Array<{ id: string }>
-    ).map((r) => r.id);
-  }
-  if (user.role === 'administrator') {
-    return (db.prepare('SELECT id FROM research_projects').all() as Array<{ id: string }>).map((r) => r.id);
-  }
-  const rows = db
-    .prepare(
-      `SELECT DISTINCT p.id FROM research_projects p
-       LEFT JOIN project_members pm ON pm.project_id = p.id
-       WHERE p.owner_id = ?
-          OR pm.user_id = ?
-          OR (p.visibility = 'organisation' AND p.org_id = ?)
-          OR p.visibility = 'public_read'`
-    )
-    .all(user.id, user.id, user.org_id) as Array<{ id: string }>;
-  return rows.map((r) => r.id);
-}
-
 // ==========================================
 // 1. AUTHENTICATION & RESEARCHER ACCOUNTS
 // ==========================================
+function hasAdministratorAccount(): boolean {
+  const row = db
+    .prepare("SELECT COUNT(*) as c FROM users WHERE role = 'administrator'")
+    .get() as { c: number };
+  return row.c > 0;
+}
+
+function getConfiguredBootstrapToken(): string {
+  return String(process.env.ADMIN_BOOTSTRAP_TOKEN || '').trim();
+}
+
+function verifyBootstrapToken(supplied: unknown): boolean {
+  const expected = getConfiguredBootstrapToken();
+  if (!expected) return true;
+  if (typeof supplied !== 'string' || !supplied.trim()) return false;
+  const a = Buffer.from(supplied.trim(), 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 app.get('/api/auth/me', (req: Request, res: Response) => {
-  res.json({ user: req.user ?? null });
+  res.json({
+    user: req.user ?? null,
+    demoMode: isDemoModeEnabled(),
+    needsAdminBootstrap: !hasAdministratorAccount(),
+    bootstrapTokenRequired: getConfiguredBootstrapToken().length > 0,
+  });
+});
+
+app.post('/api/auth/bootstrap-admin', (req: Request, res: Response) => {
+  const { email, name, password, title, institution, bootstrapToken } = req.body ?? {};
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  const trimmedName = String(name || '').trim();
+  const rawPassword = String(password || '');
+
+  if (!normalizedEmail || !normalizedEmail.includes('@') || !trimmedName || rawPassword.length < 8) {
+    return res.status(400).json({
+      error: 'Full name, valid institutional email, and password (>= 8 characters) are required for initial admin setup.',
+    });
+  }
+
+  if (!verifyBootstrapToken(bootstrapToken)) {
+    return res.status(403).json({
+      error: 'Valid ADMIN_BOOTSTRAP_TOKEN is required to initialize the first administrator account.',
+    });
+  }
+
+  const id = newId('usr');
+  const hash = bcrypt.hashSync(rawPassword, 10);
+  const safeTitle = String(title || 'System Administrator').trim();
+  const safeInstitution = String(institution || 'CURE Research Consortium').trim();
+
+  // Execute check-and-create inside an IMMEDIATE SQLite transaction so concurrent
+  // first-run bootstrap requests cannot race to create multiple administrators.
+  const bootstrapTx = db.transaction(() => {
+    const adminCount = (
+      db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'administrator'").get() as { c: number }
+    ).c;
+    if (adminCount > 0) {
+      return { status: 'admin_exists' as const };
+    }
+    const existingEmail = db
+      .prepare('SELECT id FROM users WHERE lower(email) = lower(?)')
+      .get(normalizedEmail);
+    if (existingEmail) {
+      return { status: 'email_exists' as const };
+    }
+    db.prepare(
+      'INSERT INTO users (id, org_id, email, name, password_hash, role, title, institution) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(id, 'org_cure_default', normalizedEmail, trimmedName, hash, 'administrator', safeTitle, safeInstitution);
+    return { status: 'created' as const };
+  });
+
+  const outcome = bootstrapTx.immediate();
+  if (outcome.status === 'admin_exists') {
+    return res.status(409).json({
+      error: 'An administrator account already exists. Initial admin bootstrap is permanently locked.',
+    });
+  }
+  if (outcome.status === 'email_exists') {
+    return res.status(409).json({ error: 'An account with this email already exists.' });
+  }
+
+  const token = signSessionToken(id);
+  res.cookie(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: isSecureRequest(req),
+    path: '/',
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+  });
+
+  writeAuditLog({
+    userId: id,
+    action: 'admin_bootstrapped',
+    entityType: 'user',
+    entityId: id,
+    details: { email: normalizedEmail, role: 'administrator' },
+    ipAddress: req.ip,
+  });
+
+  res.status(201).json({
+    token,
+    user: {
+      id,
+      org_id: 'org_cure_default',
+      email: normalizedEmail,
+      name: trimmedName,
+      role: 'administrator' as CureRole,
+      title: safeTitle,
+      institution: safeInstitution,
+    },
+  });
 });
 
 app.post('/api/auth/login', (req: Request, res: Response) => {
@@ -244,6 +341,15 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
 
   if (!row || !bcrypt.compareSync(String(password), row.password_hash)) {
     return res.status(401).json({ error: 'Invalid researcher credentials.' });
+  }
+
+  if (
+    !isDemoModeEnabled() &&
+    (DEMO_SEED_USER_IDS.has(row.id) || DEMO_SEED_EMAILS.has(row.email.toLowerCase()))
+  ) {
+    return res.status(403).json({
+      error: 'Default demo accounts are disabled. Enable DEMO_MODE=true explicitly or sign in with a registered account.',
+    });
   }
 
   const token = signSessionToken(row.id);
@@ -278,7 +384,7 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
 });
 
 app.post('/api/auth/register', (req: Request, res: Response) => {
-  const { email, name, password, title, institution, role } = req.body ?? {};
+  const { email, name, password, title, institution } = req.body ?? {};
   if (!email || !name || !password || String(password).length < 6) {
     return res.status(400).json({ error: 'Name, valid email, and password (>= 6 characters) are required.' });
   }
@@ -286,8 +392,10 @@ app.post('/api/auth/register', (req: Request, res: Response) => {
   if (existing) {
     return res.status(409).json({ error: 'An account with this email already exists.' });
   }
-  const allowedSelfRoles: CureRole[] = ['researcher', 'reviewer', 'principal_investigator', 'read_only'];
-  const assignedRole: CureRole = allowedSelfRoles.includes(role) ? role : 'researcher';
+  // Security policy: ignore any client-supplied role during self-registration.
+  // All new self-registered accounts start with the lowest-privilege role ('read_only')
+  // and require explicit administrator approval via PATCH /api/admin/users/:userId/role.
+  const assignedRole: CureRole = 'read_only';
   const id = newId('usr');
   const hash = bcrypt.hashSync(String(password), 10);
 
@@ -354,10 +462,88 @@ app.post('/api/auth/logout', (req: Request, res: Response) => {
   res.json({ ok: true });
 });
 
+app.get('/api/admin/users', requireAuth, (req: Request, res: Response) => {
+  if (req.user!.role !== 'administrator') {
+    return res.status(403).json({
+      error: 'Administrator privileges are required to view and manage workstation user accounts.',
+    });
+  }
+  const users = db
+    .prepare(
+      `SELECT id, org_id, email, name, role, title, institution, created_at
+       FROM users
+       ORDER BY CASE WHEN role = 'read_only' THEN 0 ELSE 1 END, created_at DESC`
+    )
+    .all() as Array<{
+    id: string;
+    org_id: string | null;
+    email: string;
+    name: string;
+    role: CureRole;
+    title: string;
+    institution: string;
+    created_at: string;
+  }>;
+
+  res.json({
+    users,
+    summary: {
+      totalUsers: users.length,
+      pendingApprovalCount: users.filter((u) => u.role === 'read_only').length,
+      administratorCount: users.filter((u) => u.role === 'administrator').length,
+    },
+  });
+});
+
+app.patch('/api/admin/users/:userId/role', requireAuth, (req: Request, res: Response) => {
+  if (req.user!.role !== 'administrator') {
+    return res.status(403).json({
+      error: 'Administrator privileges are required to grant or modify user roles.',
+    });
+  }
+  const targetUserId = String(req.params.userId || '').trim();
+  const requestedRole = String(req.body?.role || '').trim() as CureRole;
+  const validRoles: CureRole[] = ['administrator', 'principal_investigator', 'researcher', 'reviewer', 'read_only'];
+  if (!validRoles.includes(requestedRole)) {
+    return res.status(400).json({ error: `Invalid role. Allowed roles: ${validRoles.join(', ')}.` });
+  }
+  const existing = db
+    .prepare('SELECT id, email, name, role, title, institution, org_id FROM users WHERE id = ?')
+    .get(targetUserId) as
+    | { id: string; email: string; name: string; role: CureRole; title: string; institution: string; org_id: string | null }
+    | undefined;
+  if (!existing) {
+    return res.status(404).json({ error: 'User account not found.' });
+  }
+  if (existing.role === 'administrator' && requestedRole !== 'administrator') {
+    const adminCount = (
+      db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'administrator'").get() as { c: number }
+    ).c;
+    if (adminCount <= 1) {
+      return res.status(400).json({
+        error: 'Cannot demote the last remaining administrator account.',
+      });
+    }
+  }
+  db.prepare('UPDATE users SET role = ? WHERE id = ?').run(requestedRole, existing.id);
+  writeAuditLog({
+    userId: req.user!.id,
+    action: 'user_role_updated',
+    entityType: 'user',
+    entityId: existing.id,
+    details: { previousRole: existing.role, newRole: requestedRole },
+    ipAddress: req.ip,
+  });
+  const updated = db
+    .prepare('SELECT id, org_id, email, name, role, title, institution, created_at FROM users WHERE id = ?')
+    .get(existing.id);
+  res.json({ user: updated });
+});
+
 // ==========================================
 // 2. COMMAND CENTRE DASHBOARD (100% DB-DERIVED)
 // ==========================================
-app.get('/api/dashboard', async (req: Request, res: Response) => {
+app.get('/api/dashboard', requireAuth, async (req: Request, res: Response) => {
   const accessibleIds = listAccessibleProjectIds(req.user);
   const idPlaceholders = accessibleIds.map(() => '?').join(',');
   const projectFilter = accessibleIds.length
@@ -454,35 +640,63 @@ app.get('/api/dashboard', async (req: Request, res: Response) => {
     : [];
 
   const geminiConfigured = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY');
-  const runningJobs = (
-    db.prepare("SELECT COUNT(*) as c FROM analysis_jobs WHERE status IN ('queued','running')").get() as { c: number }
-  ).c;
+  const runningJobs =
+    req.user!.role === 'administrator'
+      ? (
+          db.prepare("SELECT COUNT(*) as c FROM analysis_jobs WHERE status IN ('queued','running')").get() as {
+            c: number;
+          }
+        ).c
+      : (
+          db
+            .prepare(`SELECT COUNT(*) as c FROM analysis_jobs WHERE status IN ('queued','running') AND ${projectFilter}`)
+            .get(...filterArgs) as { c: number }
+        ).c;
 
-  const simulationsExecuted = req.user
-    ? (
-        db
-          .prepare(`SELECT COUNT(*) as c FROM simulation_runs WHERE ${projectFilter}`)
-          .get(...filterArgs) as { c: number }
-      ).c
-    : 0;
-  const autonomousIterations = req.user
-    ? (
-        db
-          .prepare(
-            `SELECT COUNT(*) as c FROM autonomous_iterations ai
-             JOIN autonomous_cycles ac ON ac.id = ai.cycle_id
-             WHERE ${projectFilter.replace(/project_id/g, 'ac.project_id').replace(/user_id/g, 'ac.user_id')}`
-          )
-          .get(...filterArgs) as { c: number }
-      ).c
-    : 0;
-  const pendingPhysicianReviews = req.user
-    ? (
-        db
-          .prepare("SELECT COUNT(*) as c FROM physician_validation_queue WHERE validation_status = 'pending_physician_review'")
-          .get() as { c: number }
-      ).c
-    : 0;
+  const simulationsExecuted = (
+    db.prepare(`SELECT COUNT(*) as c FROM simulation_runs WHERE ${projectFilter}`).get(...filterArgs) as { c: number }
+  ).c;
+  const autonomousIterations = (
+    db
+      .prepare(
+        `SELECT COUNT(*) as c FROM autonomous_iterations ai
+         JOIN autonomous_cycles ac ON ac.id = ai.cycle_id
+         WHERE ${projectFilter.replace(/project_id/g, 'ac.project_id').replace(/user_id/g, 'ac.user_id')}`
+      )
+      .get(...filterArgs) as { c: number }
+  ).c;
+  const pendingPhysicianReviews =
+    req.user!.role === 'administrator'
+      ? (
+          db
+            .prepare(
+              "SELECT COUNT(*) as c FROM physician_validation_queue WHERE validation_status = 'pending_physician_review'"
+            )
+            .get() as { c: number }
+        ).c
+      : accessibleIds.length > 0
+      ? (
+          db
+            .prepare(
+              `SELECT COUNT(*) as c FROM physician_validation_queue q
+               LEFT JOIN research_hypotheses h ON h.id = q.hypothesis_id
+               LEFT JOIN simulation_runs s ON s.id = q.simulation_run_id
+               WHERE q.validation_status = 'pending_physician_review'
+                 AND (q.project_id IN (${idPlaceholders}) OR (q.project_id IS NULL AND (h.user_id = ? OR s.user_id = ? OR q.reviewer_user_id = ?)))`
+            )
+            .get(...accessibleIds, req.user!.id, req.user!.id, req.user!.id) as { c: number }
+        ).c
+      : (
+          db
+            .prepare(
+              `SELECT COUNT(*) as c FROM physician_validation_queue q
+               LEFT JOIN research_hypotheses h ON h.id = q.hypothesis_id
+               LEFT JOIN simulation_runs s ON s.id = q.simulation_run_id
+               WHERE q.validation_status = 'pending_physician_review'
+                 AND q.project_id IS NULL AND (h.user_id = ? OR s.user_id = ? OR q.reviewer_user_id = ?)`
+            )
+            .get(req.user!.id, req.user!.id, req.user!.id) as { c: number }
+        ).c;
 
   res.json({
     overview: {
@@ -537,7 +751,7 @@ app.get('/api/dashboard', async (req: Request, res: Response) => {
 // ==========================================
 // 3. RESEARCH PROJECTS (RBAC PROTECTED)
 // ==========================================
-app.get('/api/projects', (req: Request, res: Response) => {
+app.get('/api/projects', requireAuth, (req: Request, res: Response) => {
   const ids = listAccessibleProjectIds(req.user);
   if (ids.length === 0) return res.json({ projects: [] });
   const placeholders = ids.map(() => '?').join(',');
@@ -599,11 +813,11 @@ app.post('/api/projects', requireAuth, (req: Request, res: Response) => {
   res.status(201).json({ project: created });
 });
 
-app.get('/api/projects/:id', (req: Request, res: Response) => {
+app.get('/api/projects/:id', requireAuth, (req: Request, res: Response) => {
   const projectId = String(req.params.id);
   const access = hasProjectAccess(req.user, projectId, 'read_only');
   if (!access.allowed) {
-    return res.status(req.user ? 403 : 401).json({ error: access.reason });
+    return res.status(403).json({ error: access.reason });
   }
   const project = db.prepare('SELECT * FROM research_projects WHERE id = ?').get(projectId);
   const members = db
@@ -1514,12 +1728,8 @@ app.get('/api/datasets/:id', requireAuth, (req: Request, res: Response) => {
     | { id: string; project_id: string | null; user_id: string; file_path: string; original_filename: string }
     | undefined;
   if (!ds) return res.status(404).json({ error: 'Dataset not found.' });
-  if (ds.project_id) {
-    const access = hasProjectAccess(req.user, ds.project_id, 'read_only');
-    if (!access.allowed) return res.status(403).json({ error: access.reason });
-  } else if (ds.user_id !== req.user!.id) {
-    return res.status(403).json({ error: 'Forbidden' });
-  }
+  const access = canAccessRecord(req.user, ds, 'read_only');
+  if (!access.allowed) return res.status(403).json({ error: access.reason || 'Forbidden' });
 
   const rawText = fs.existsSync(ds.file_path) ? fs.readFileSync(ds.file_path, 'utf8') : '';
   const parsed = rawText ? parseDatasetContent(rawText, ds.original_filename) : null;
@@ -1657,12 +1867,8 @@ app.post('/api/analytics/run', requireAuth, async (req: Request, res: Response) 
       | { id: string; project_id: string | null; user_id: string; file_path: string; original_filename: string; is_synthetic: number }
       | undefined;
     if (!ds) return res.status(404).json({ error: 'Dataset not found.' });
-    if (ds.project_id) {
-      const access = hasProjectAccess(req.user, ds.project_id, 'read_only');
-      if (!access.allowed) return res.status(403).json({ error: access.reason });
-    } else if (ds.user_id !== req.user!.id) {
-      return res.status(403).json({ error: 'Forbidden' });
-    }
+    const access = canAccessRecord(req.user, ds, 'read_only');
+    if (!access.allowed) return res.status(403).json({ error: access.reason || 'Forbidden' });
 
     const rawText = fs.readFileSync(ds.file_path, 'utf8');
     const parsed = parseDatasetContent(rawText, ds.original_filename);
@@ -1865,23 +2071,30 @@ app.delete('/api/pathology/annotations/:annId', requireAuth, (req: Request, res:
 
 app.delete('/api/pathology/images/:id', requireAuth, (req: Request, res: Response) => {
   const img = db.prepare('SELECT * FROM pathology_images WHERE id = ?').get(String(req.params.id)) as
-    | { id: string; project_id: string | null; user_id: string; file_path: string }
+    | { id: string; project_id: string | null; user_id: string; file_path: string; filename: string }
     | undefined;
   if (!img) return res.status(404).json({ error: 'Histopathology slide not found.' });
-  if (img.project_id) {
-    const access = hasProjectAccess(req.user, img.project_id, 'researcher');
-    if (!access.allowed) return res.status(403).json({ error: access.reason });
-  } else if (img.user_id !== req.user!.id && req.user!.role !== 'administrator') {
-    return res.status(403).json({ error: 'Forbidden' });
-  }
+  const access = canAccessRecord(req.user, img, 'researcher');
+  if (!access.allowed) return res.status(403).json({ error: access.reason || 'Forbidden' });
+
+  // Remove only internal app references and the database record.
+  // Never delete or modify external source files on disk or external storage.
   db.prepare('DELETE FROM image_annotations WHERE image_id = ?').run(img.id);
+  db.prepare('UPDATE cellular_analyses SET image_id = NULL WHERE image_id = ?').run(img.id);
+  db.prepare('UPDATE pathology_reasoning_reports SET image_id = NULL WHERE image_id = ?').run(img.id);
   db.prepare('DELETE FROM pathology_images WHERE id = ?').run(img.id);
-  try {
-    if (img.file_path && fs.existsSync(img.file_path)) fs.unlinkSync(img.file_path);
-  } catch {
-    // Non-fatal file cleanup
-  }
-  res.json({ ok: true });
+
+  writeAuditLog({
+    userId: req.user!.id,
+    projectId: img.project_id,
+    action: 'pathology_image_deleted',
+    entityType: 'pathology_image',
+    entityId: img.id,
+    details: { filename: img.filename, externalSourcePreserved: true },
+    ipAddress: req.ip,
+  });
+
+  res.json({ ok: true, externalSourcePreserved: true });
 });
 
 // ==========================================
@@ -2458,23 +2671,81 @@ app.delete('/api/collaboration/projects/:projectId/comments/:commentId', require
 // ==========================================
 // 13. SYSTEM INTELLIGENCE & EVALUATIONS
 // ==========================================
-app.get('/api/system/health', requireAuth, async (_req: Request, res: Response) => {
+app.get('/api/system/health', requireAuth, async (req: Request, res: Response) => {
   try {
     const literatureProbes = await probeLiteratureApis();
     const dbSizeBytes = fs.existsSync(DB_PATH) ? fs.statSync(DB_PATH).size : 0;
-    const jobs = db.prepare('SELECT * FROM analysis_jobs ORDER BY created_at DESC LIMIT 20').all();
-    const tokenStats = db
-      .prepare(
-        `SELECT COUNT(*) as total_messages, COALESCE(SUM(tokens_used), 0) as total_tokens, COALESCE(AVG(latency_ms), 0) as avg_latency_ms
-         FROM research_messages WHERE role = 'assistant'`
-      )
-      .get() as { total_messages: number; total_tokens: number; avg_latency_ms: number };
-    const evaluations = db.prepare('SELECT * FROM model_evaluations ORDER BY created_at DESC LIMIT 20').all();
-    const geminiClient = getGeminiClient();
+    const isAdmin = req.user!.role === 'administrator';
+    const accessibleIds = listAccessibleProjectIds(req.user);
+    const idPlaceholders = accessibleIds.map(() => '?').join(',');
+
+    const jobs = isAdmin
+      ? db.prepare('SELECT * FROM analysis_jobs ORDER BY created_at DESC LIMIT 20').all()
+      : accessibleIds.length > 0
+      ? db
+          .prepare(
+            `SELECT * FROM analysis_jobs
+             WHERE project_id IN (${idPlaceholders}) OR (project_id IS NULL AND user_id = ?)
+             ORDER BY created_at DESC LIMIT 20`
+          )
+          .all(...accessibleIds, req.user!.id)
+      : db
+          .prepare('SELECT * FROM analysis_jobs WHERE project_id IS NULL AND user_id = ? ORDER BY created_at DESC LIMIT 20')
+          .all(req.user!.id);
+
+    const tokenStats = isAdmin
+      ? (db
+          .prepare(
+            `SELECT COUNT(*) as total_messages, COALESCE(SUM(tokens_used), 0) as total_tokens, COALESCE(AVG(latency_ms), 0) as avg_latency_ms
+             FROM research_messages WHERE role = 'assistant'`
+          )
+          .get() as { total_messages: number; total_tokens: number; avg_latency_ms: number })
+      : accessibleIds.length > 0
+      ? (db
+          .prepare(
+            `SELECT COUNT(*) as total_messages, COALESCE(SUM(m.tokens_used), 0) as total_tokens, COALESCE(AVG(m.latency_ms), 0) as avg_latency_ms
+             FROM research_messages m
+             JOIN research_conversations c ON c.id = m.conversation_id
+             WHERE m.role = 'assistant'
+               AND (c.project_id IN (${idPlaceholders}) OR (c.project_id IS NULL AND c.user_id = ?))`
+          )
+          .get(...accessibleIds, req.user!.id) as { total_messages: number; total_tokens: number; avg_latency_ms: number })
+      : (db
+          .prepare(
+            `SELECT COUNT(*) as total_messages, COALESCE(SUM(m.tokens_used), 0) as total_tokens, COALESCE(AVG(m.latency_ms), 0) as avg_latency_ms
+             FROM research_messages m
+             JOIN research_conversations c ON c.id = m.conversation_id
+             WHERE m.role = 'assistant' AND c.project_id IS NULL AND c.user_id = ?`
+          )
+          .get(req.user!.id) as { total_messages: number; total_tokens: number; avg_latency_ms: number });
+
+    const evaluations = isAdmin
+      ? db.prepare('SELECT * FROM model_evaluations ORDER BY created_at DESC LIMIT 20').all()
+      : accessibleIds.length > 0
+      ? db
+          .prepare(
+            `SELECT * FROM model_evaluations WHERE project_id IN (${idPlaceholders}) ORDER BY created_at DESC LIMIT 20`
+          )
+          .all(...accessibleIds)
+      : [];
+
     const cellGemmaMonitor = await checkLocalCellGemmaHealth(undefined, 2500);
-    const cellGemmaReportsCount = (
-      db.prepare('SELECT COUNT(*) as cnt FROM pathology_reasoning_reports').get() as { cnt: number }
-    ).cnt;
+    const cellGemmaReportsCount = isAdmin
+      ? (db.prepare('SELECT COUNT(*) as cnt FROM pathology_reasoning_reports').get() as { cnt: number }).cnt
+      : accessibleIds.length > 0
+      ? (
+          db
+            .prepare(
+              `SELECT COUNT(*) as cnt FROM pathology_reasoning_reports
+               WHERE project_id IN (${idPlaceholders}) OR (project_id IS NULL AND user_id = ?)`
+            )
+            .get(...accessibleIds, req.user!.id) as { cnt: number }
+        ).cnt
+      : (
+          db
+            .prepare('SELECT COUNT(*) as cnt FROM pathology_reasoning_reports WHERE project_id IS NULL AND user_id = ?')
+            .get(req.user!.id) as { cnt: number }
+        ).cnt;
 
     res.json({
       cellGemma: {
@@ -3194,15 +3465,24 @@ app.get('/api/validation/queue', requireAuth, (req: Request, res: Response) => {
       const ph = accessibleIds.map(() => '?').join(',');
       items = db
         .prepare(
-          `SELECT * FROM physician_validation_queue
-           WHERE project_id IS NULL OR project_id IN (${ph})
-           ORDER BY created_at DESC LIMIT 40`
+          `SELECT q.* FROM physician_validation_queue q
+           LEFT JOIN research_hypotheses h ON h.id = q.hypothesis_id
+           LEFT JOIN simulation_runs s ON s.id = q.simulation_run_id
+           WHERE q.project_id IN (${ph})
+              OR (q.project_id IS NULL AND (h.user_id = ? OR s.user_id = ? OR q.reviewer_user_id = ?))
+           ORDER BY q.created_at DESC LIMIT 40`
         )
-        .all(...accessibleIds);
+        .all(...accessibleIds, req.user!.id, req.user!.id, req.user!.id);
     } else {
       items = db
-        .prepare('SELECT * FROM physician_validation_queue WHERE project_id IS NULL ORDER BY created_at DESC LIMIT 40')
-        .all();
+        .prepare(
+          `SELECT q.* FROM physician_validation_queue q
+           LEFT JOIN research_hypotheses h ON h.id = q.hypothesis_id
+           LEFT JOIN simulation_runs s ON s.id = q.simulation_run_id
+           WHERE q.project_id IS NULL AND (h.user_id = ? OR s.user_id = ? OR q.reviewer_user_id = ?)
+           ORDER BY q.created_at DESC LIMIT 40`
+        )
+        .all(req.user!.id, req.user!.id, req.user!.id);
     }
   }
   res.json({ items });
@@ -3219,13 +3499,37 @@ app.post('/api/validation/queue/:id/review', requireAuth, (req: Request, res: Re
   if (!allowed.includes(String(validation_status))) {
     return res.status(400).json({ error: 'Invalid validation status.' });
   }
-  const item = db.prepare('SELECT * FROM physician_validation_queue WHERE id = ?').get(req.params.id) as
-    | { id: string; project_id: string | null; hypothesis_id: string | null; title: string; summary: string }
+  const item = db
+    .prepare(
+      `SELECT q.*, h.user_id as hyp_user_id, s.user_id as sim_user_id
+       FROM physician_validation_queue q
+       LEFT JOIN research_hypotheses h ON h.id = q.hypothesis_id
+       LEFT JOIN simulation_runs s ON s.id = q.simulation_run_id
+       WHERE q.id = ?`
+    )
+    .get(req.params.id) as
+    | {
+        id: string;
+        project_id: string | null;
+        hypothesis_id: string | null;
+        reviewer_user_id: string | null;
+        hyp_user_id: string | null;
+        sim_user_id: string | null;
+        title: string;
+        summary: string;
+      }
     | undefined;
   if (!item) return res.status(404).json({ error: 'Validation queue item not found.' });
   if (item.project_id) {
     const access = hasProjectAccess(req.user, item.project_id, 'reviewer');
     if (!access.allowed) return res.status(403).json({ error: access.reason });
+  } else if (
+    req.user!.role !== 'administrator' &&
+    item.hyp_user_id !== req.user!.id &&
+    item.sim_user_id !== req.user!.id &&
+    item.reviewer_user_id !== req.user!.id
+  ) {
+    return res.status(403).json({ error: 'Access denied to this validation queue item.' });
   }
 
   db.prepare(
@@ -3273,6 +3577,7 @@ app.use('/api', variantRouter);
 app.use('/api', caseTimelineRouter);
 app.use('/api', dlSegRouter);
 app.use('/api', limsSignoffRouter);
+app.use('/api', sidecarRouter);
 app.use('/api', aiRouter);
 
 // Explicit JSON 404 fallback for unknown /api/* routes (prevents SPA HTML fallthrough)

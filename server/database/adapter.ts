@@ -7,6 +7,12 @@ import { encryptSensitiveText, sha256File, sha256Hex } from '../security/crypto.
  * Storage-agnostic query interface designed so PROJECT C.U.R.E. can migrate
  * from embedded SQLite (local desktop default) to PostgreSQL without rewriting
  * analytical engines or API handlers.
+ *
+ * Storage encryption model: Active database files and uploaded files are stored
+ * as standard filesystem files and rely on OS/disk-level encryption (e.g.,
+ * FileVault, BitLocker, LUKS) rather than application-level encryption.
+ * Optional application-level AES-256-GCM encryption applies only to exported
+ * backup snapshots produced by createVerifiedDatabaseBackup(..., { encrypt: true }).
  */
 export interface RelationalDatabaseAdapter {
   readonly dialect: 'sqlite' | 'postgresql';

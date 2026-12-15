@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import fs from 'node:fs';
 import { db, newId, writeAuditLog } from '../db.js';
-import { requireAuth, optionalAuth, hasProjectAccess } from '../auth.js';
+import { requireAuth, optionalAuth, hasProjectAccess, canAccessRecord, listAccessibleProjectIds } from '../auth.js';
 import {
   analyzeCellularImage,
   generateSyntheticCellularBenchmarkPhantom,
@@ -116,10 +116,20 @@ enginesRouter.post('/engines/cellular/analyze', requireAuth, (req, res) => {
     });
 
     const id = newId('cell');
-    const validImageId =
-      imageId && db.prepare('SELECT id FROM pathology_images WHERE id = ?').get(imageId)
-        ? imageId
-        : null;
+    let validImageId: string | null = null;
+    if (imageId) {
+      const imgRow = db
+        .prepare('SELECT id, project_id, user_id FROM pathology_images WHERE id = ?')
+        .get(String(imageId)) as { id: string; project_id: string | null; user_id: string } | undefined;
+      if (!imgRow) {
+        return res.status(404).json({ error: 'Referenced pathology slide not found.' });
+      }
+      const imgAccess = canAccessRecord(req.user, imgRow, 'researcher');
+      if (!imgAccess.allowed) {
+        return res.status(403).json({ error: imgAccess.reason || 'Access denied to referenced pathology slide.' });
+      }
+      validImageId = imgRow.id;
+    }
 
     db.prepare(
       `INSERT INTO cellular_analyses (
@@ -198,22 +208,50 @@ enginesRouter.post('/engines/cellular/analyze', requireAuth, (req, res) => {
   }
 });
 
-enginesRouter.get('/engines/cellular/history', optionalAuth, (req, res) => {
+enginesRouter.get('/engines/cellular/history', requireAuth, (req, res) => {
   const projectId = typeof req.query.projectId === 'string' ? req.query.projectId : undefined;
   const imageId = typeof req.query.imageId === 'string' ? req.query.imageId : undefined;
   if (projectId) {
     const access = hasProjectAccess(req.user, projectId, 'read_only');
     if (!access.allowed) return res.status(403).json({ error: access.reason });
   }
-  const rows = imageId
-    ? db
-        .prepare('SELECT * FROM cellular_analyses WHERE image_id = ? ORDER BY created_at DESC LIMIT 25')
-        .all(imageId)
-    : projectId
-      ? db
-          .prepare('SELECT * FROM cellular_analyses WHERE project_id = ? ORDER BY created_at DESC LIMIT 25')
-          .all(projectId)
-      : db.prepare('SELECT * FROM cellular_analyses ORDER BY created_at DESC LIMIT 25').all();
+  if (imageId) {
+    const imgRow = db
+      .prepare('SELECT id, project_id, user_id FROM pathology_images WHERE id = ?')
+      .get(imageId) as { id: string; project_id: string | null; user_id: string } | undefined;
+    if (!imgRow) return res.status(404).json({ error: 'Pathology slide not found.' });
+    const imgAccess = canAccessRecord(req.user, imgRow, 'read_only');
+    if (!imgAccess.allowed) return res.status(403).json({ error: imgAccess.reason || 'Access denied.' });
+  }
+
+  let rows: unknown[];
+  if (imageId) {
+    rows = db
+      .prepare('SELECT * FROM cellular_analyses WHERE image_id = ? ORDER BY created_at DESC LIMIT 25')
+      .all(imageId);
+  } else if (projectId) {
+    rows = db
+      .prepare('SELECT * FROM cellular_analyses WHERE project_id = ? ORDER BY created_at DESC LIMIT 25')
+      .all(projectId);
+  } else if (req.user!.role === 'administrator') {
+    rows = db.prepare('SELECT * FROM cellular_analyses ORDER BY created_at DESC LIMIT 25').all();
+  } else {
+    const accessibleIds = listAccessibleProjectIds(req.user);
+    if (accessibleIds.length > 0) {
+      const ph = accessibleIds.map(() => '?').join(',');
+      rows = db
+        .prepare(
+          `SELECT * FROM cellular_analyses
+           WHERE project_id IN (${ph}) OR (project_id IS NULL AND user_id = ?)
+           ORDER BY created_at DESC LIMIT 25`
+        )
+        .all(...accessibleIds, req.user!.id);
+    } else {
+      rows = db
+        .prepare('SELECT * FROM cellular_analyses WHERE project_id IS NULL AND user_id = ? ORDER BY created_at DESC LIMIT 25')
+        .all(req.user!.id);
+    }
+  }
 
   res.json({
     analyses: (rows as Array<Record<string, unknown>>).map((r) => ({
@@ -368,17 +406,36 @@ enginesRouter.post('/engines/genomic/align', requireAuth, (req, res) => {
   }
 });
 
-enginesRouter.get('/engines/genomic/sequences', optionalAuth, (req, res) => {
+enginesRouter.get('/engines/genomic/sequences', requireAuth, (req, res) => {
   const projectId = typeof req.query.projectId === 'string' ? req.query.projectId : undefined;
   if (projectId) {
     const access = hasProjectAccess(req.user, projectId, 'read_only');
     if (!access.allowed) return res.status(403).json({ error: access.reason });
   }
-  const rows = projectId
-    ? db
-        .prepare('SELECT * FROM genomic_sequences WHERE project_id = ? ORDER BY created_at DESC LIMIT 40')
-        .all(projectId)
-    : db.prepare('SELECT * FROM genomic_sequences ORDER BY created_at DESC LIMIT 40').all();
+  let rows: unknown[];
+  if (projectId) {
+    rows = db
+      .prepare('SELECT * FROM genomic_sequences WHERE project_id = ? ORDER BY created_at DESC LIMIT 40')
+      .all(projectId);
+  } else if (req.user!.role === 'administrator') {
+    rows = db.prepare('SELECT * FROM genomic_sequences ORDER BY created_at DESC LIMIT 40').all();
+  } else {
+    const accessibleIds = listAccessibleProjectIds(req.user);
+    if (accessibleIds.length > 0) {
+      const ph = accessibleIds.map(() => '?').join(',');
+      rows = db
+        .prepare(
+          `SELECT * FROM genomic_sequences
+           WHERE project_id IN (${ph}) OR (project_id IS NULL AND user_id = ?)
+           ORDER BY created_at DESC LIMIT 40`
+        )
+        .all(...accessibleIds, req.user!.id);
+    } else {
+      rows = db
+        .prepare('SELECT * FROM genomic_sequences WHERE project_id IS NULL AND user_id = ? ORDER BY created_at DESC LIMIT 40')
+        .all(req.user!.id);
+    }
+  }
 
   res.json({
     sequences: (rows as Array<Record<string, unknown>>).map((r) => ({
@@ -422,13 +479,11 @@ enginesRouter.post('/engines/biomarker/roc', requireAuth, (req, res) => {
       return res.status(400).json({ error: 'datasetId, featureCol, labelCol, and positiveLabel are required.' });
     }
     const ds = db.prepare('SELECT * FROM research_datasets WHERE id = ?').get(datasetId) as
-      | { id: string; project_id: string | null; file_path: string; original_filename: string; format: string; name: string }
+      | { id: string; project_id: string | null; user_id: string; file_path: string; original_filename: string; format: string; name: string }
       | undefined;
     if (!ds) return res.status(404).json({ error: 'Dataset not found.' });
-    if (ds.project_id) {
-      const access = hasProjectAccess(req.user, ds.project_id, 'read_only');
-      if (!access.allowed) return res.status(403).json({ error: access.reason });
-    }
+    const access = canAccessRecord(req.user, ds, 'read_only');
+    if (!access.allowed) return res.status(403).json({ error: access.reason || 'Access denied.' });
     if (!fs.existsSync(ds.file_path)) {
       return res.status(404).json({ error: 'Dataset file missing on disk.' });
     }
@@ -480,13 +535,11 @@ enginesRouter.post('/engines/biomarker/rank', requireAuth, (req, res) => {
       return res.status(400).json({ error: 'datasetId, labelCol, and positiveLabel are required.' });
     }
     const ds = db.prepare('SELECT * FROM research_datasets WHERE id = ?').get(datasetId) as
-      | { id: string; project_id: string | null; file_path: string; original_filename: string; format: string }
+      | { id: string; project_id: string | null; user_id: string; file_path: string; original_filename: string; format: string }
       | undefined;
     if (!ds) return res.status(404).json({ error: 'Dataset not found.' });
-    if (ds.project_id) {
-      const access = hasProjectAccess(req.user, ds.project_id, 'read_only');
-      if (!access.allowed) return res.status(403).json({ error: access.reason });
-    }
+    const access = canAccessRecord(req.user, ds, 'read_only');
+    if (!access.allowed) return res.status(403).json({ error: access.reason || 'Access denied.' });
     if (!fs.existsSync(ds.file_path)) {
       return res.status(404).json({ error: 'Dataset file missing on disk.' });
     }
@@ -636,17 +689,36 @@ enginesRouter.post('/engines/drug/analyze', requireAuth, async (req, res) => {
   }
 });
 
-enginesRouter.get('/engines/drug/compounds', optionalAuth, (req, res) => {
+enginesRouter.get('/engines/drug/compounds', requireAuth, (req, res) => {
   const projectId = typeof req.query.projectId === 'string' ? req.query.projectId : undefined;
   if (projectId) {
     const access = hasProjectAccess(req.user, projectId, 'read_only');
     if (!access.allowed) return res.status(403).json({ error: access.reason });
   }
-  const rows = projectId
-    ? db
-        .prepare('SELECT * FROM drug_compounds WHERE project_id = ? ORDER BY created_at DESC LIMIT 50')
-        .all(projectId)
-    : db.prepare('SELECT * FROM drug_compounds ORDER BY created_at DESC LIMIT 50').all();
+  let rows: unknown[];
+  if (projectId) {
+    rows = db
+      .prepare('SELECT * FROM drug_compounds WHERE project_id = ? ORDER BY created_at DESC LIMIT 50')
+      .all(projectId);
+  } else if (req.user!.role === 'administrator') {
+    rows = db.prepare('SELECT * FROM drug_compounds ORDER BY created_at DESC LIMIT 50').all();
+  } else {
+    const accessibleIds = listAccessibleProjectIds(req.user);
+    if (accessibleIds.length > 0) {
+      const ph = accessibleIds.map(() => '?').join(',');
+      rows = db
+        .prepare(
+          `SELECT * FROM drug_compounds
+           WHERE project_id IN (${ph}) OR (project_id IS NULL AND user_id = ?)
+           ORDER BY created_at DESC LIMIT 50`
+        )
+        .all(...accessibleIds, req.user!.id);
+    } else {
+      rows = db
+        .prepare('SELECT * FROM drug_compounds WHERE project_id IS NULL AND user_id = ? ORDER BY created_at DESC LIMIT 50')
+        .all(req.user!.id);
+    }
+  }
 
   res.json({
     compounds: (rows as Array<Record<string, unknown>>).map((r) => ({
@@ -684,7 +756,7 @@ enginesRouter.delete('/engines/drug/compounds/:id', requireAuth, (req, res) => {
 // DATASET IMMUTABLE VERSIONING & SHA-256 INTEGRITY
 // =========================================================================
 
-enginesRouter.get('/datasets/:id/versions', optionalAuth, (req, res) => {
+enginesRouter.get('/datasets/:id/versions', requireAuth, (req, res) => {
   const ds = db.prepare('SELECT * FROM research_datasets WHERE id = ?').get(req.params.id) as
     | {
         id: string;
@@ -696,10 +768,8 @@ enginesRouter.get('/datasets/:id/versions', optionalAuth, (req, res) => {
       }
     | undefined;
   if (!ds) return res.status(404).json({ error: 'Dataset not found.' });
-  if (ds.project_id) {
-    const access = hasProjectAccess(req.user, ds.project_id, 'read_only');
-    if (!access.allowed) return res.status(403).json({ error: access.reason });
-  }
+  const access = canAccessRecord(req.user, ds, 'read_only');
+  if (!access.allowed) return res.status(403).json({ error: access.reason || 'Access denied.' });
 
   let versions = db
     .prepare('SELECT * FROM dataset_versions WHERE dataset_id = ? ORDER BY version_number DESC')

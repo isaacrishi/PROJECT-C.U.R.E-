@@ -19,6 +19,11 @@
     "check:runtime": "node scripts/check-runtime.mjs",
     "verify:cellgemma": "tsx scripts/verify-cellgemma-pipeline.mjs",
     "benchmark:run": "tsx scripts/run-benchmark-harness.mjs",
+    "sidecars:up": "bash scripts/sidecars.sh up",
+    "sidecars:up:all": "bash scripts/sidecars.sh up --all",
+    "sidecars:down": "bash scripts/sidecars.sh down",
+    "sidecars:status": "bash scripts/sidecars.sh status",
+    "sidecars:conda": "bash scripts/sidecars.sh conda-up",
     "desktop:dev": "npm run build:standalone && electron .",
     "desktop:dist": "node scripts/build-desktop.mjs",
     "desktop:dist:win": "node scripts/build-desktop.mjs --win",
@@ -59,9 +64,5 @@
     "esbuild": "^0.25.0",
     "tailwindcss": "^4.3.3",
     "typescript": "^7.0.2"
-  },
-  "trustedDependencies": [
-    "core-js",
-    "protobufjs"
-  ]
+  }
 }

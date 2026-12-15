@@ -1,5 +1,5 @@
 import express, { type Request, type Response } from 'express';
-import { hasProjectAccess, requireAuth } from '../auth.js';
+import { hasProjectAccess, listAccessibleProjectIds, requireAuth } from '../auth.js';
 import { db, newId, writeAuditLog } from '../db.js';
 import {
   evaluateLigandDocking,
@@ -35,14 +35,29 @@ dockingRouter.get('/docking/runs', requireAuth, (req: Request, res: Response) =>
   if (projectId) {
     const access = hasProjectAccess(req.user!, projectId, 'read_only');
     if (!access.allowed) return res.status(403).json({ error: access.reason || 'Access denied.' });
+    const rows = db
+      .prepare('SELECT * FROM docking_runs WHERE project_id = ? ORDER BY created_at DESC LIMIT 20')
+      .all(projectId);
+    return res.json({ runs: rows });
   }
-  const rows = projectId
+
+  if (req.user!.role === 'administrator') {
+    const rows = db.prepare('SELECT * FROM docking_runs ORDER BY created_at DESC LIMIT 20').all();
+    return res.json({ runs: rows });
+  }
+
+  const accessibleIds = listAccessibleProjectIds(req.user);
+  const rows = accessibleIds.length
     ? db
         .prepare(
-          'SELECT * FROM docking_runs WHERE project_id = ? OR project_id IS NULL ORDER BY created_at DESC LIMIT 20'
+          `SELECT * FROM docking_runs
+           WHERE project_id IN (${accessibleIds.map(() => '?').join(',')}) OR (project_id IS NULL AND user_id = ?)
+           ORDER BY created_at DESC LIMIT 20`
         )
-        .all(projectId)
-    : db.prepare('SELECT * FROM docking_runs ORDER BY created_at DESC LIMIT 20').all();
+        .all(...accessibleIds, req.user!.id)
+    : db
+        .prepare('SELECT * FROM docking_runs WHERE project_id IS NULL AND user_id = ? ORDER BY created_at DESC LIMIT 20')
+        .all(req.user!.id);
   res.json({ runs: rows });
 });
 

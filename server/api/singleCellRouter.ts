@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import express, { type Request, type Response } from 'express';
 import multer from 'multer';
-import { hasProjectAccess, requireAuth } from '../auth.js';
+import { hasProjectAccess, listAccessibleProjectIds, requireAuth } from '../auth.js';
 import { db, newId, writeAuditLog } from '../db.js';
 import {
   analyzeSingleCellMatrix,
@@ -61,18 +61,41 @@ singleCellRouter.get('/single-cell/datasets', requireAuth, (req: Request, res: R
   if (projectId) {
     const access = hasProjectAccess(req.user!, projectId, 'read_only');
     if (!access.allowed) return res.status(403).json({ error: access.reason || 'Access denied.' });
+    const rows = db
+      .prepare(
+        'SELECT id, name, source_format, cell_count, gene_count, cluster_count, has_spatial, sha256_checksum, created_at FROM single_cell_datasets WHERE project_id = ? ORDER BY created_at DESC LIMIT 20'
+      )
+      .all(projectId);
+    return res.json({ datasets: rows });
   }
-  const rows = projectId
+
+  if (req.user!.role === 'administrator') {
+    const rows = db
+      .prepare(
+        'SELECT id, name, source_format, cell_count, gene_count, cluster_count, has_spatial, sha256_checksum, created_at FROM single_cell_datasets ORDER BY created_at DESC LIMIT 20'
+      )
+      .all();
+    return res.json({ datasets: rows });
+  }
+
+  const accessibleIds = listAccessibleProjectIds(req.user);
+  const rows = accessibleIds.length
     ? db
         .prepare(
-          'SELECT id, name, source_format, cell_count, gene_count, cluster_count, has_spatial, sha256_checksum, created_at FROM single_cell_datasets WHERE project_id = ? OR project_id IS NULL ORDER BY created_at DESC LIMIT 20'
+          `SELECT id, name, source_format, cell_count, gene_count, cluster_count, has_spatial, sha256_checksum, created_at
+           FROM single_cell_datasets
+           WHERE project_id IN (${accessibleIds.map(() => '?').join(',')}) OR (project_id IS NULL AND user_id = ?)
+           ORDER BY created_at DESC LIMIT 20`
         )
-        .all(projectId)
+        .all(...accessibleIds, req.user!.id)
     : db
         .prepare(
-          'SELECT id, name, source_format, cell_count, gene_count, cluster_count, has_spatial, sha256_checksum, created_at FROM single_cell_datasets ORDER BY created_at DESC LIMIT 20'
+          `SELECT id, name, source_format, cell_count, gene_count, cluster_count, has_spatial, sha256_checksum, created_at
+           FROM single_cell_datasets
+           WHERE project_id IS NULL AND user_id = ?
+           ORDER BY created_at DESC LIMIT 20`
         )
-        .all();
+        .all(req.user!.id);
   res.json({ datasets: rows });
 });
 

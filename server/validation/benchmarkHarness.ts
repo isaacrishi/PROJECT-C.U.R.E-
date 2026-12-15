@@ -1036,17 +1036,40 @@ function hydrateBenchmarkRow(row: Record<string, unknown>): BenchmarkRunRecord {
   };
 }
 
-export function listBenchmarkRuns(projectId?: string, limit = 25): BenchmarkRunRecord[] {
+export function listBenchmarkRuns(
+  projectId?: string,
+  limit = 25,
+  scope?: { userId?: string; accessibleProjectIds?: string[]; isAdmin?: boolean }
+): BenchmarkRunRecord[] {
   const safeLimit = Math.max(1, Math.min(100, limit));
-  const rows = projectId
-    ? (db
+  let rows: Array<Record<string, unknown>>;
+  if (projectId) {
+    rows = db
+      .prepare('SELECT * FROM benchmark_runs WHERE project_id = ? ORDER BY created_at DESC LIMIT ?')
+      .all(projectId, safeLimit) as Array<Record<string, unknown>>;
+  } else if (scope && !scope.isAdmin && scope.userId) {
+    const projIds = scope.accessibleProjectIds ?? [];
+    if (projIds.length > 0) {
+      const ph = projIds.map(() => '?').join(',');
+      rows = db
         .prepare(
-          'SELECT * FROM benchmark_runs WHERE project_id = ? OR project_id IS NULL ORDER BY created_at DESC LIMIT ?'
+          `SELECT * FROM benchmark_runs
+           WHERE project_id IN (${ph}) OR (project_id IS NULL AND user_id = ?)
+           ORDER BY created_at DESC LIMIT ?`
         )
-        .all(projectId, safeLimit) as Array<Record<string, unknown>>)
-    : (db
-        .prepare('SELECT * FROM benchmark_runs ORDER BY created_at DESC LIMIT ?')
-        .all(safeLimit) as Array<Record<string, unknown>>);
+        .all(...projIds, scope.userId, safeLimit) as Array<Record<string, unknown>>;
+    } else {
+      rows = db
+        .prepare(
+          'SELECT * FROM benchmark_runs WHERE project_id IS NULL AND user_id = ? ORDER BY created_at DESC LIMIT ?'
+        )
+        .all(scope.userId, safeLimit) as Array<Record<string, unknown>>;
+    }
+  } else {
+    rows = db
+      .prepare('SELECT * FROM benchmark_runs ORDER BY created_at DESC LIMIT ?')
+      .all(safeLimit) as Array<Record<string, unknown>>;
+  }
   return rows.map(hydrateBenchmarkRow);
 }
 

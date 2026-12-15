@@ -1,115 +1,78 @@
-# PROJECT C.U.R.E. (v2.0.0)
-**Continuous Understanding and Research Engine**
-
-> An open-source, local-first, cross-platform (**macOS, Windows, and Linux**) oncology research workstation integrating **Google DeepMind's `google/cellgemma-e4b`** alongside 3D Tumor Microenvironment (TME) simulation, Whole Slide Imaging (WSI), single-cell spatial analysis, and AutoDock Vina protein docking.
-
-Built independently by **I.R.A.I. Corp** (Isaac Rishi Artificial Intelligence Corp).
-
-<!-- Paste your GitHub user-attachments demo video URL on the line below once uploaded -->
-<!-- https://github.com/user-attachments/assets/YOUR-VIDEO-ID --> https://github.com/user-attachments/assets/c32fb4d4-8003-43a2-bbbd-d1a1b838b5a1
-
+# PROJECT C.U.R.E.
+**Computational Understanding, Research & Exploration**  
+*An I.R.A.I. Corp Biomedical Intelligence & Computational Research Workstation*  
+**Project Owner:** Isaac Rishi
 
 ---
 
-## Why PROJECT C.U.R.E.?
+## Scientific Integrity & Scope Notice
+PROJECT C.U.R.E. is a specialised **computational biomedical research workstation** designed strictly for qualified scientific researchers. It is **not** a clinical decision support system, diagnostic medical device, or treatment recommendation engine.
 
-Translating transcriptional perturbation predictions into spatial pathology, 3D tumor microenvironment dynamics, and downstream target prioritization typically requires fragmented cloud pipelines—creating data-privacy barriers for clinical and translational oncology labs.
-
-**PROJECT C.U.R.E.** brings `google/cellgemma-e4b` directly to a researcher's desktop (**macOS Apple Silicon, Windows, or Linux**) so sensitive assay, genomic, and pathology workflows run privately on-device with encrypted local storage, electronic sign-off, and full auditability.
+Every analytical output, dataset insight, literature citation, and AI synthesis is explicitly separated across a 5-level Evidence Classification taxonomy:
+- **LEVEL 1** — Established Textbook & Consensus Scientific Knowledge
+- **LEVEL 2** — Peer-Reviewed Published Research Findings (verified PMID / DOI)
+- **LEVEL 3** — Observational & Exploratory Dataset Findings (correlation ≠ causation)
+- **LEVEL 4** — Computational Inference, Segmentation & In-Silico Simulation Predictions
+- **LEVEL 5** — AI-Generated Research Hypotheses (unverified, requiring experimental validation)
 
 ---
 
 ## Core Capabilities
 
-| Module | Description | Key Components |
-| :--- | :--- | :--- |
-| **Local & Cloud CellGemma Engine** | Offline `google/cellgemma-e4b` perturbation & pathology inference on Apple Silicon (`mps`), NVIDIA (`cuda`), or CPU via FastAPI, with Docker, Cloud Run, and Modal offload configs. | `scripts/cellgemma_server.py`, `server/intelligence/cellGemmaCore.ts`, `src/components/CellGemmaPipelinePanel.tsx`, `src/components/CellGemmaPathologyPanel.tsx` |
-| **3D Tumor Microenvironment & Bio-Sim** | Interactive WebGL/Three.js 3D TME simulation, biological simulation core, and cellular morphology atlas linked to live perturbation outputs. | `src/simulation/ThreeTmeViewport.tsx`, `src/simulation/ThreeBioViewport.tsx`, `src/simulation/cellMorphologyAtlas.ts`, `src/modules/BiologicalSimulation.tsx` |
-| **Whole Slide Imaging (WSI) & Pathology** | DeepZoom WSI tile server, interactive pathology viewer, deep-learning cellular segmentation, and pathology reasoning engine. | `scripts/wsi_tile_server.py`, `scripts/dl_seg_server.py`, `src/components/DeepZoomWsiViewer.tsx`, `server/intelligence/pathologyReasoningEngine.ts` |
-| **Single-Cell & Spatial Transcriptomics** | AnnData bridge and single-cell spatial engine for exploring cell states and gene expression shifts. | `scripts/anndata_bridge.py`, `server/engines/singleCellEngine.ts`, `src/modules/SingleCellSpatial.tsx` |
-| **Protein-Ligand Docking** | Integrated AutoDock Vina sidecar for structural target prioritization and binding-affinity exploration. | `scripts/vina_docking_server.py`, `server/services/proteinDockingService.ts`, `src/components/ProteinDockingLab.tsx` |
-| **Clinical & Institutional Suite** | DICOM parser, variant actionability, clinical case dossiers, LIMS connector, electronic sign-off, and privacy guard with encrypted local SQLite storage. | `server/services/dicomParser.ts`, `server/services/limsAndSignoffService.ts`, `server/security/crypto.ts`, `server/security/privacyGuard.ts`, `src/modules/ClinicalCaseDossier.tsx` |
-| **Validation & Benchmarking** | Automated benchmark harness, verification engine, and unit/integration test suite across CellGemma, WSI, morphology, and institutional workflows. | `server/validation/benchmarkHarness.ts`, `scripts/run-benchmark-harness.mjs`, `scripts/verify-cellgemma-pipeline.mjs`, `tests/` |
+### Deterministic Biomedical Analytical Engines
+- **Engine A — Cellular Analysis Engine** (`/server/engines/cellularEngine.ts`): Ruifrok-Johnston H&E optical density deconvolution, Otsu global thresholding, morphological opening, 8-connected components cell segmentation, and quantitative cellular morphology (area, perimeter, circularity, eccentricity, equivalent diameter, integrated optical density) plus deterministic synthetic calibration phantoms.
+- **Engine B — Genomic Research Engine** (`/server/engines/genomicEngine.ts`): FASTA/FASTQ Sanger Phred+33 QC (Q20/Q30%, N50, per-cycle quality profiles, overrepresented 10-mers), 6-frame ORF detection & translation, exact Needleman-Wunsch global and Smith-Waterman local pairwise aligners with CIGAR output, and live Ensembl, UniProtKB, and NCBI Gene reference connectors.
+- **Engine C — Biomarker Research Engine** (`/server/engines/biomarkerEngine.ts`): Empirical ROC curves, trapezoidal AUC with Hanley-McNeil 95% confidence intervals, Youden's J optimal cutoff metrics (Sensitivity, Specificity, Precision, NPV, F1, Confusion Matrix), and multi-feature biomarker ranking.
+- **Engine D — 3D Biological Simulation & Volumetric TME** (`/server/services/simulationEngine.ts`): Deterministic seeded 3D cellular automaton & PK/PD multi-regimen simulator (cyclic clinical dosing, Bliss Independence / Loewe Additivity 2-drug synergy, clonal resistance sub-populations) + spatial transcriptomics 3D tumour microenvironment clustering.
+- **Engine E — Drug Discovery & Chemoinformatics Studio** (`/server/engines/drugDiscoveryEngine.ts`): Deterministic SMILES parser, ring detection, Kamada-Kawai 2D molecular graph layout, Hill molecular formula, IUPAC MW, HBD/HBA, rotatable bonds, Ertl TPSA, fragment LogP, Fsp3, Lipinski Rule-of-5, Veber oral bioavailability screening, and live ChEMBL/PubChem bioactivity grounding.
+
+### Independent Scientific Verification & Governance
+- **Verification Engine** (`/server/validation/verificationEngine.ts`): Live deterministic PMID (NCBI PubMed E-summary), DOI (Crossref REST), PMCID (Europe PMC), and NCT (ClinicalTrials.gov v2) verification, retraction detection, >10-year outdated-study flags, overclaim detection, and an immutable SHA-256 **Analysis Provenance Ledger**.
+- **Local-First AI & Foundation Core** (`/server/intelligence/cellGemmaCore.ts`, `/server/intelligence/aiOrchestrator.ts`): Local **CellGemma (`google/cellgemma-e4b`)** authoritative cellular/pathology engine plus optional **Local Ollama** (on-device offline inference) and OpenAI-compatible gateways with automatic HIPAA Safe-Harbor PHI/PII cloud-egress redaction and daily token budget caps.
+- **Security & Persistence** (`/server/database/`, `/server/security/`): Transactional SQLite WAL schema migrations, PostgreSQL-ready `RelationalDatabaseAdapter` abstraction, immutable SHA-256 dataset versioning, strict project isolation, RBAC with in-app Admin Role-Approval and one-time First-Admin Bootstrap, audit logging, OS/disk-level encryption for active SQLite/file storage, and optional one-click AES-256-GCM encrypted SQLite backup exports.
 
 ---
 
-## Architecture Overview
+## Quick Start (Web Workstation)
 
-```text
-┌────────────────────────────────────────────────────────────────────┐
-│     PROJECT C.U.R.E. Desktop (Electron — macOS / Windows / Linux)  │
-│         React 19 • TypeScript • Three.js • DeepZoom WSI            │
-└───────────────────────────────┬────────────────────────────────────┘
-                                │
-                 ┌──────────────▼──────────────┐
-                 │   Local Node / Express API  │
-                 │  Encrypted SQLite • Crypto  │
-                 └──────┬───────────────┬──────┘
-                        │               │
-      ┌─────────────────▼───┐       ┌───▼────────────────────────┐
-      │  CellGemma Sidecar  │       │  Scientific Python Bridges │
-      │ FastAPI (127.0.0.1) │       │ • wsi_tile_server.py       │
-      │ google/cellgemma-e4b│       │ • anndata_bridge.py        │
-      │ MPS / CUDA / CPU    │       │ • dl_seg_server.py         │
-      │ (or Docker/CloudRun)│       │ • vina_docking_server.py   │
-      └─────────────────────┘       └────────────────────────────┘
-Cross-Platform Support & Documentation
-PROJECT C.U.R.E. is packaged as a standalone cross-platform desktop application via Electron (desktop/electron-builder.yml) with automated standalone build workflows (.github/workflows/build-standalone.yml) for macOS, Windows, and Linux.
-• Local CellGemma Setup: docs/CELLGEMMA_LOCAL_SETUP.md
-• Cross-Platform Deployment (Windows / macOS / Linux): docs/CROSS_PLATFORM_DEPLOYMENT.md
-• macOS ARM64 Build & Install: docs/MACOS_BUILD_AND_INSTALL.md
-• System Architecture: docs/ARCHITECTURE.md
-• Dependencies: docs/DEPENDENCIES.md
-• Security & Privacy: SECURITY.md | Changelog: CHANGELOG.md
+```bash
+npm install
+cp .env.example .env
+npm run dev
+```
 
-Quick Start (macOS, Windows & Linux)
-1. Prerequisites
-• Operating System: macOS (Apple Silicon), Windows 10/11 (NVIDIA CUDA GPU recommended), or Linux
-• Memory: 16 GB+ VRAM / unified memory (32 GB+ recommended for full bfloat16 without swap)
-• Runtime: Node.js / Bun & Python 3.11+
-• Model Weights: Local Hugging Face cache of google/cellgemma-e4b
-2. Start the Local CellGemma Server
-macOS / Linux:
+Open `http://localhost:3000`.
 
-python3 -m venv .venv-cellgemma
-source .venv-cellgemma/bin/activate
-pip install -r scripts/cellgemma-requirements.txt
+### Initial Administrator Setup (Non-Demo Mode)
+By default (`DEMO_MODE=false`), no seed accounts are created. When no administrator exists in the database:
+1. Open the authentication dialog and use the **Initial Admin Setup** tab (`POST /api/auth/bootstrap-admin`) to claim the first Administrator account.
+2. For shared or team deployments, set `ADMIN_BOOTSTRAP_TOKEN` in `.env` before first boot so only an authorized operator can claim the initial admin account.
+3. Once the first administrator is created, bootstrap locks permanently. New self-registered users start as `read_only` and can be approved/promoted directly in **Settings → Admin Role-Approval & User Governance**.
 
-HF_HUB_OFFLINE=1 python3 scripts/cellgemma_server.py
+### Packaged Local Sidecar Runtime (Docker Compose or Conda/Mamba)
+All five optional local Python biomedical sidecars — **CellGemma** (`:8000`), **OpenSlide WSI** (`:8001`), **DL Nuclear Segmentation** (`:8002`), **AutoDock Vina** (`:8003`), and **AnnData `.h5ad` Bridge** (`:8004`) — bind strictly to `127.0.0.1` and can be managed with one command:
 
-Windows (PowerShell):
+```bash
+# Docker Compose — Core CPU sidecars (OpenSlide, AutoDock Vina, AnnData)
+npm run sidecars:up
 
-python -m venv .venv-cellgemma
-.\.venv-cellgemma\Scripts\Activate.ps1
-pip install -r scripts/cellgemma-requirements.txt
+# Docker Compose — Full suite (+ CellGemma & DL Nuclear Segmentation)
+npm run sidecars:up:all
 
-$env:HF_HUB_OFFLINE="1"
-python scripts/cellgemma_server.py
+# Conda / Mamba (no Docker required)
+./scripts/sidecars.sh conda-setup
+npm run sidecars:conda
 
-Verify readiness at http://127.0.0.1:8000/health ("ready": true).
-(Optional cloud/containerized inference configs are also included in Dockerfile.cellgemma, deploy/cellgemma-cloudrun.yaml, and deploy/modal_cellgemma.py.)
+# Check live health across all 5 sidecars (or open Settings → Packaged Local Sidecar Runtime)
+npm run sidecars:status
+```
 
-3. Launch PROJECT C.U.R.E.
+### Automated Tests & Standalone Build Verification
+```bash
+npm run build:standalone   # Builds Vite frontend (dist/) + standalone Node backend (dist-server/server.mjs)
+npm run check:runtime      # Verifies Node runtime, native SQLite binding, and build artifacts
+npm test                   # Executes deterministic unit, benchmark, security, DB, and API integration tests
+```
 
-bun install
-bun run dev
-
-4. Run Verification & Benchmarks
-
-node scripts/verify-cellgemma-pipeline.mjs
-node scripts/run-benchmark-harness.mjs
-
-Hardware Notes & Roadmap
-• Tested Local Baseline (Apple M4, 16 GB Unified Memory): Full bfloat16 weights (~15.5 GB) run end-to-end offline via PyTorch mps, though concurrent 3D TME rendering induces macOS memory swap pressure.
-• Windows / Linux GPU Workstations: Automatically utilizes NVIDIA cuda when PyTorch with CUDA is installed.
-• Next Milestone: Benchmarking 6-bit and 8-bit quantization (MLX on Apple Silicon, bitsandbytes/GGUF on Windows/Linux) against full-precision google/cellgemma-e4b perturbation fidelity for zero-swap execution on 16 GB consumer laptops.
-Disclaimer
-PROJECT C.U.R.E. is an open-source computational research workstation intended strictly for research and educational use. It is not a certified medical device and is not intended for clinical diagnosis or patient treatment decisions.
-License & Attribution
-• PROJECT C.U.R.E. — Developed by Isaac Rishi Shanmuganathan (I.R.A.I. Corp).
-• CellGemma (google/cellgemma-e4b) — Released by Google DeepMind under the Apache 2.0 License.
-
-
-After you click **Commit changes** on GitHub, run `git pull origin main` in Terminal so your local folder matches.
-
-
+### Standalone macOS Apple Silicon (ARM64) `.dmg`
+See [`docs/MACOS_BUILD_AND_INSTALL.md`](docs/MACOS_BUILD_AND_INSTALL.md) for complete Apple Silicon compilation, Hardened Runtime signing, and Apple Notary Service instructions.
